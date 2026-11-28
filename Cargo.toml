@@ -5,6 +5,7 @@ members = [
     "crates/worker",
     "crates/cli",
 ]
+exclude = ["src-tauri"]
 resolver = "2"
 
 [workspace.dependencies]
