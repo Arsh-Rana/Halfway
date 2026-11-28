@@ -1,0 +1,116 @@
+:root {
+  /* Typography */
+  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace;
+
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+
+  /* Spacing (4 / 8 / 12 / 16 / 24) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+
+  /* Radius (6px max) */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+
+  /* Motion */
+  --duration-fast: 120ms;
+  --duration-normal: 180ms;
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+}
+
+:root[data-theme="dark"],
+:root:not([data-theme]) {
+  /* Warm Graphite Neutrals (never pure #000 / #fff) */
+  --bg-canvas: #141413;
+  --bg-surface: #1c1b19;
+  --bg-elevated: #242320;
+  --bg-subtle: #2b2926;
+
+  --border-default: #33312d;
+  --border-strong: #47443e;
+
+  --text-primary: #efede8;
+  --text-secondary: #a8a49c;
+  --text-muted: #78746c;
+
+  /* Single Accent: Steel Cobalt */
+  --accent: #5b87ec;
+  --accent-hover: #6d95f0;
+  --accent-fg: #121316;
+  --accent-subtle: #1d2638;
+
+  /* Semantic Colors */
+  --safe: #34c76b;
+  --safe-fg: #0f1c14;
+  --safe-subtle: #18291e;
+  --safe-border: #255235;
+
+  --caution: #e39a2b;
+  --caution-fg: #1c160c;
+  --caution-subtle: #2b2214;
+  --caution-border: #5a421a;
+
+  --destructive: #e55353;
+  --destructive-fg: #1e1111;
+  --destructive-subtle: #2e1818;
+  --destructive-border: #632626;
+}
+
+:root[data-theme="light"] {
+  /* Warm Stone Neutrals (never pure #000 / #fff) */
+  --bg-canvas: #f4f2ed;
+  --bg-surface: #faf8f4;
+  --bg-elevated: #ece9e1;
+  --bg-subtle: #e3dfd5;
+
+  --border-default: #d6d2c7;
+  --border-strong: #b9b3a6;
+
+  --text-primary: #1a1917;
+  --text-secondary: #5a5750;
+  --text-muted: #827e75;
+
+  /* Single Accent: Steel Cobalt */
+  --accent: #2754c4;
+  --accent-hover: #1f46a8;
+  --accent-fg: #faf8f4;
+  --accent-subtle: #e5ecf9;
+
+  /* Semantic Colors */
+  --safe: #167a3e;
+  --safe-fg: #faf8f4;
+  --safe-subtle: #e3f2e8;
+  --safe-border: #a3d6b4;
+
+  --caution: #a85a08;
+  --caution-fg: #faf8f4;
+  --caution-subtle: #f7ecd9;
+  --caution-border: #e0be84;
+
+  --destructive: #b82525;
+  --destructive-fg: #faf8f4;
+  --destructive-subtle: #f8e4e4;
+  --destructive-border: #df9f9f;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0ms;
+    --duration-normal: 0ms;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+  }
+}
