@@ -19,11 +19,12 @@ import {
   FileStatusGlyph,
   HoldToConfirmButton,
   JournalIndicator,
+  ModeSegmentedControl,
   Mono,
   ProgressBar,
   SpaceBar,
 } from "./components";
-import { FileRowState, FileStatus, ProgressEvent } from "./types";
+import { FileRowState, FileStatus, OperationMode, ProgressEvent, SpaceSaverProbeResult } from "./types";
 import { useFoldStore } from "./store";
 
 const NEUTRAL_TOKENS = [
@@ -117,7 +118,20 @@ export default function Styleguide() {
   const [sgPulseKey, setSgPulseKey] = useState<number>(0);
   const [holdCount, setHoldCount] = useState<number>(0);
   const [previewReduced, setPreviewReduced] = useState<boolean>(false);
+  const [sgMode, setSgMode] = useState<OperationMode>("Safe");
+  const [simulateCow, setSimulateCow] = useState<boolean>(false);
   const sgListRef = useRef<HTMLDivElement>(null);
+
+  const mockProbe: SpaceSaverProbeResult | null = simulateCow
+    ? {
+        supported: false,
+        free_before: 10_000_000_000,
+        free_after_write: 9_996_000_000,
+        free_after_truncate: 9_996_000_000,
+        bytes_reclaimed: 0,
+        reason: "Volume does not free space on truncate (copy-on-write)",
+      }
+    : null;
 
   const sgVirtualizer = useVirtualizer({
     count: MOCK_FILES.length,
@@ -404,6 +418,22 @@ export default function Styleguide() {
           <Mono muted>Hover "Journal" dot to inspect last fsynced sequence</Mono>
           <JournalIndicator lastRecord={sgJournalSeq} pulseKey={sgPulseKey} />
         </footer>
+      </Card>
+
+      <Card
+        title="ModeSegmentedControl (radiogroup)"
+        headerRight={
+          <Button size="sm" onClick={() => setSimulateCow((v) => !v)}>
+            {simulateCow ? "Probe: Unsupported (CoW)" : "Probe: Supported"}
+          </Button>
+        }
+      >
+        <ModeSegmentedControl
+          value={sgMode}
+          onChange={setSgMode}
+          direction="extract"
+          spaceSaverProbe={mockProbe}
+        />
       </Card>
 
       <Card

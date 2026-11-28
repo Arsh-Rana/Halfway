@@ -8,13 +8,13 @@ use engine::{
     advise_operation_mode, compress_zip, describe_recovery_state, detect_format, dry_run_extract,
     enforce_probe_for_mode, extract_zip_with_options, parse_central_directory,
     preview_archive_nested, resume_compress_zip, resume_extract_zip, ArchiveFormat,
-    CompressSummary, DeletePolicy, DryRunReport, ExtractOptions, ExtractSummary, FormatCapabilities,
-    OperationMode, PreviewNode, ProgressEvent, RecoveryReport, RecoveryState, SafetyPolicy,
-    StorageAdvice,
+    CompressSummary, DeletePolicy, DryRunReport, ExtractOptions, ExtractSummary,
+    FormatCapabilities, OperationMode, PreviewNode, ProgressEvent, RecoveryReport, RecoveryState,
+    SafetyPolicy, StorageAdvice,
 };
 use storage::{
     probe_space_saver_support, DirOutput, FileJournal, FileSourceManager, FileStorage,
-    JournalEntryMeta,
+    JournalEntryMeta, SpaceSaverProbeResult,
 };
 
 pub struct CancelState(pub Arc<AtomicBool>);
@@ -26,6 +26,18 @@ pub struct ArchiveOverview {
     pub entries: Vec<JournalEntryMeta>,
     pub nested_preview: Vec<PreviewNode>,
     pub dry_run: Option<DryRunReport>,
+    pub space_saver_probe: Option<SpaceSaverProbeResult>,
+}
+
+#[tauri::command]
+pub fn probe_space_saver(target_path: String) -> Result<SpaceSaverProbeResult, String> {
+    let p = PathBuf::from(&target_path);
+    let probe_dir = if p.is_dir() {
+        p.as_path()
+    } else {
+        p.parent().unwrap_or(p.as_path())
+    };
+    probe_space_saver_support(probe_dir).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -44,12 +56,18 @@ pub fn inspect_archive(archive_path: String) -> Result<ArchiveOverview, String> 
         (Vec::new(), None)
     };
 
+    let space_saver_probe = p
+        .parent()
+        .filter(|d| d.is_dir())
+        .and_then(|dir| probe_space_saver_support(dir).ok());
+
     Ok(ArchiveOverview {
         format,
         capabilities,
         entries,
         nested_preview,
         dry_run,
+        space_saver_probe,
     })
 }
 
@@ -81,7 +99,9 @@ pub fn advise_mode(
 
 #[tauri::command]
 pub fn cancel_current_job(cancel_state: State<CancelState>) {
-    cancel_state.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    cancel_state
+        .0
+        .store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[tauri::command]
@@ -94,10 +114,14 @@ pub fn run_extract(
     selected_indices: Option<Vec<usize>>,
     enable_dedup: bool,
 ) -> Result<ExtractSummary, String> {
-    cancel_state.0.store(false, std::sync::atomic::Ordering::Relaxed);
+    cancel_state
+        .0
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     let p = PathBuf::from(&archive_path);
     let effective_mode = if mode == OperationMode::SpaceSaver {
-        let probe_dir = p.parent().unwrap_or_else(|| std::path::Path::new(&dest_dir));
+        let probe_dir = p
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new(&dest_dir));
         let probe = probe_space_saver_support(probe_dir).map_err(|e| e.to_string())?;
         enforce_probe_for_mode(mode, &probe).0
     } else {
@@ -144,7 +168,9 @@ pub fn run_compress(
     use_recycle_bin: bool,
     compression_level: u32,
 ) -> Result<CompressSummary, String> {
-    cancel_state.0.store(false, std::sync::atomic::Ordering::Relaxed);
+    cancel_state
+        .0
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     let p = PathBuf::from(&archive_path);
     let effective_mode = if mode == OperationMode::SpaceSaver {
         let probe = probe_space_saver_support(std::path::Path::new(&source_dir))
@@ -188,7 +214,9 @@ pub fn run_resume_extract(
     archive_path: String,
     dest_dir: String,
 ) -> Result<ExtractSummary, String> {
-    cancel_state.0.store(false, std::sync::atomic::Ordering::Relaxed);
+    cancel_state
+        .0
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     let p = PathBuf::from(&archive_path);
     let journal_path = p.with_extension("fold-journal");
 
@@ -220,7 +248,9 @@ pub fn run_resume_compress(
     source_dir: String,
     archive_path: String,
 ) -> Result<CompressSummary, String> {
-    cancel_state.0.store(false, std::sync::atomic::Ordering::Relaxed);
+    cancel_state
+        .0
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     let p = PathBuf::from(&archive_path);
     let journal_path = p.with_extension("fold-journal");
 
@@ -251,6 +281,7 @@ pub fn run() {
         .manage(CancelState(Arc::new(AtomicBool::new(false))))
         .invoke_handler(tauri::generate_handler![
             inspect_archive,
+            probe_space_saver,
             check_recovery,
             advise_mode,
             cancel_current_job,

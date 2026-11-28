@@ -6,6 +6,7 @@ import {
   OperationMode,
   ProgressEvent,
   RecoveryReport,
+  SpaceSaverProbeResult,
 } from "./types";
 
 interface FoldStore {
@@ -18,6 +19,7 @@ interface FoldStore {
   useRecycleBin: boolean;
   enableDedup: boolean;
   overview: ArchiveOverview | null;
+  spaceSaverProbe: SpaceSaverProbeResult | null;
   selectedIndices: Set<number>;
   fileStatuses: Record<number, FileRowState>;
   journalSeq: number | null;
@@ -36,6 +38,7 @@ interface FoldStore {
   setUseRecycleBin: (v: boolean) => void;
   setEnableDedup: (v: boolean) => void;
   setOverview: (o: ArchiveOverview | null) => void;
+  setSpaceSaverProbe: (p: SpaceSaverProbeResult | null) => void;
   toggleEntry: (idx: number) => void;
   resetFileStatuses: () => void;
   setRecoveryReport: (r: RecoveryReport | null) => void;
@@ -54,6 +57,7 @@ export const useFoldStore = create<FoldStore>((set) => ({
   useRecycleBin: true,
   enableDedup: true,
   overview: null,
+  spaceSaverProbe: null,
   selectedIndices: new Set<number>(),
   fileStatuses: {},
   journalSeq: null,
@@ -72,11 +76,26 @@ export const useFoldStore = create<FoldStore>((set) => ({
   setUseRecycleBin: (useRecycleBin) => set({ useRecycleBin }),
   setEnableDedup: (enableDedup) => set({ enableDedup }),
   setOverview: (overview) =>
-    set({
-      overview,
-      selectedIndices: new Set(overview?.entries.map((e) => e.index) ?? []),
-      fileStatuses: {},
+    set((s) => {
+      const probe = overview?.space_saver_probe ?? null;
+      const nextMode =
+        probe && !probe.supported && s.mode === "SpaceSaver" ? "Safe" : s.mode;
+      return {
+        overview,
+        spaceSaverProbe: probe,
+        mode: nextMode,
+        selectedIndices: new Set(overview?.entries.map((e) => e.index) ?? []),
+        fileStatuses: {},
+      };
     }),
+  setSpaceSaverProbe: (spaceSaverProbe) =>
+    set((s) => ({
+      spaceSaverProbe,
+      mode:
+        spaceSaverProbe && !spaceSaverProbe.supported && s.mode === "SpaceSaver"
+          ? "Safe"
+          : s.mode,
+    })),
   toggleEntry: (idx) =>
     set((s) => {
       const next = new Set(s.selectedIndices);
