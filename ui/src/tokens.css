@@ -48,11 +48,11 @@
   --text-secondary: #a1a4b0;
   --text-muted: #787c8a;
 
-  /* Single Accent: Cobalt */
-  --accent: #5b86ff;
-  --accent-hover: #7096ff;
+  /* Single Accent: Halfway Emerald */
+  --accent: #18a585;
+  --accent-hover: #21b896;
   --accent-fg: #ffffff;
-  --accent-subtle: rgba(91, 134, 255, 0.14);
+  --accent-subtle: rgba(24, 165, 133, 0.15);
 
   /* Semantic Colors */
   --safe: #34c77b;
@@ -89,11 +89,11 @@
   --text-secondary: #5a5f6b;
   --text-muted: #7a808d;
 
-  /* Single Accent: Cobalt */
-  --accent: #2557e0;
-  --accent-hover: #1d49c4;
+  /* Single Accent: Halfway Emerald */
+  --accent: #0b6b56;
+  --accent-hover: #085443;
   --accent-fg: #ffffff;
-  --accent-subtle: rgba(37, 87, 224, 0.09);
+  --accent-subtle: rgba(11, 107, 86, 0.10);
 
   /* Semantic Colors */
   --safe: #158049;

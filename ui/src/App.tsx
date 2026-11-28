@@ -729,7 +729,27 @@ export default function App() {
               icon={<ArrowLeft size={18} strokeWidth={1.5} />}
             />
           ) : (
-            <Archive size={18} strokeWidth={1.5} />
+            <svg
+              className="brand-mark"
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              aria-hidden="true"
+            >
+              <rect width="24" height="24" rx="6" fill="#F2EFE6" />
+              <path d="M7 5H14.2L17 7.8V12H7V5Z" fill="#0B6B56" />
+              <path d="M14.2 5V7.8H17L14.2 5Z" fill="#074A3B" />
+              <rect
+                x="7.6"
+                y="12.6"
+                width="8.8"
+                height="5.8"
+                stroke="#0B6B56"
+                strokeWidth="1.2"
+                strokeDasharray="2 1.6"
+              />
+            </svg>
           )}
           <h1>{SCREEN_TITLES[store.screen]}</h1>
           {store.screen === "preflight" && store.overview && (
@@ -1263,7 +1283,7 @@ export default function App() {
               compact
               headerRight={
                 <Badge tone={store.updateInfo?.update_available ? "accent" : "neutral"}>
-                  {`v${store.updateInfo?.current_version ?? "0.5.0"}`}
+                  {`v${store.updateInfo?.current_version ?? "0.6.0"}`}
                 </Badge>
               }
             >

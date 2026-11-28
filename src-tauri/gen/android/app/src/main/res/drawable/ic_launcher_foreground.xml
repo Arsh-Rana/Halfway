@@ -4,14 +4,24 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Folded-sheet Steel Cobalt mark aligned with desktop icon.png -->
+    <!-- Halfway emerald top half with chamfered corner fold -->
     <path
-        android:fillColor="#2754C4"
-        android:pathData="M24,20 L64,20 L84,40 L84,88 L24,88 Z" />
+        android:fillColor="#0B6B56"
+        android:pathData="M34,24 L62,24 L74,36 L74,54 L34,54 Z" />
     <path
-        android:fillColor="#638EF0"
-        android:pathData="M64,20 L64,40 L84,40 Z" />
+        android:fillColor="#074A3B"
+        android:pathData="M62,24 L62,36 L74,36 Z" />
+    <!-- Bottom dashed outline (truncated half) -->
     <path
-        android:fillColor="#FAF8F4"
-        android:pathData="M32,73 L76,73 L76,78 L32,78 Z" />
+        android:fillColor="#0B6B56"
+        android:pathData="M34,54 h4 v2.5 h-4 z M42,54 h4 v2.5 h-4 z M50,54 h4 v2.5 h-4 z M58,54 h4 v2.5 h-4 z M66,54 h4 v2.5 h-4 z" />
+    <path
+        android:fillColor="#0B6B56"
+        android:pathData="M34,59 h3 v5 h-3 z M34,67 h3 v5 h-3 z M34,75 h3 v5 h-3 z" />
+    <path
+        android:fillColor="#0B6B56"
+        android:pathData="M71,59 h3 v5 h-3 z M71,67 h3 v5 h-3 z M71,75 h3 v5 h-3 z" />
+    <path
+        android:fillColor="#0B6B56"
+        android:pathData="M37,81 h5 v3 h-5 z M46,81 h5 v3 h-5 z M55,81 h5 v3 h-5 z M64,81 h5 v3 h-5 z" />
 </vector>
