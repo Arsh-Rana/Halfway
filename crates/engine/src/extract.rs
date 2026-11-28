@@ -630,6 +630,7 @@ fn run_extract_loop(
     let total_targets = target_indices.len();
     let mut extracted_count = done_set.len();
     let mut bytes_extracted = 0u64;
+    let mut peak_extra_bytes = 0u64;
     let mut duplicates_linked = 0usize;
     let mut seen_hashes: HashMap<[u8; 32], PathBuf> = HashMap::new();
 
@@ -818,11 +819,15 @@ fn run_extract_loop(
 
             if let Some(cb) = progress_cb.as_deref_mut() {
                 let cur_len = storage.len().unwrap_or(0);
+                peak_extra_bytes =
+                    peak_extra_bytes.max((bytes_extracted + cur_len).saturating_sub(original_len));
                 cb(ProgressEvent {
                     done: extracted_count,
                     total: total_targets,
                     bytes_freed: original_len.saturating_sub(cur_len),
-                    bytes_remaining: cur_len,
+                    bytes_left: cur_len,
+                    bytes_processed: bytes_extracted,
+                    peak_extra_bytes,
                     current_file: dec.entry.name.clone(),
                 });
             }

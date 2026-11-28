@@ -77,8 +77,12 @@ pub struct ProgressEvent {
     pub done: usize,
     pub total: usize,
     pub bytes_freed: u64,
-    /// For extract: bytes remaining in archive; for compress: bytes of sources remaining.
-    pub bytes_remaining: u64,
+    /// For extract: bytes left in archive; for compress: bytes of sources left.
+    pub bytes_left: u64,
+    /// Bytes extracted to destination (extract) or packed into archive (compress) so far.
+    pub bytes_processed: u64,
+    /// Peak extra disk bytes over initial dataset/archive observed so far.
+    pub peak_extra_bytes: u64,
     pub current_file: String,
 }
 

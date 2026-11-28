@@ -199,6 +199,7 @@ fn run_compress_loop(
     let total_sources = source_list.len();
     let total_source_bytes: u64 = source_list.iter().map(|s| s.size).sum();
     let mut bytes_freed: u64 = packed_map.values().map(|p| p.uncompressed_size).sum();
+    let mut peak_extra_bytes = 0u64;
 
     for (idx, src) in source_list.iter().enumerate() {
         if packed_map.contains_key(&idx) {
@@ -319,11 +320,16 @@ fn run_compress_loop(
         }
 
         if let Some(cb) = progress_cb.as_deref_mut() {
+            let bytes_left = total_source_bytes.saturating_sub(bytes_freed);
+            peak_extra_bytes = peak_extra_bytes
+                .max((bytes_left + current_offset).saturating_sub(total_source_bytes));
             cb(ProgressEvent {
                 done: packed_map.len(),
                 total: total_sources,
                 bytes_freed,
-                bytes_remaining: total_source_bytes.saturating_sub(bytes_freed),
+                bytes_left,
+                bytes_processed: current_offset,
+                peak_extra_bytes,
                 current_file: src.rel_path.clone(),
             });
         }

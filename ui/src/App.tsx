@@ -14,7 +14,7 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import { Badge, Button, Card, Mono, ProgressBar } from "./components";
+import { Badge, Button, Card, Mono, ProgressBar, SpaceBar } from "./components";
 import { useFoldStore } from "./store";
 import { ArchiveOverview, OperationMode, ProgressEvent, RecoveryReport } from "./types";
 
@@ -362,6 +362,11 @@ export default function App() {
           </Mono>
         }
       >
+        <SpaceBar
+          progress={store.progress}
+          totalJobBytes={store.overview?.dry_run?.archive_bytes ?? 0}
+          direction={store.direction}
+        />
         <ProgressBar
           value={pct}
           tone={store.mode === "SpaceSaver" ? "safe" : "accent"}
@@ -372,7 +377,7 @@ export default function App() {
           }
           readout={
             store.progress
-              ? `${formatBytes(store.progress.bytes_remaining)} remaining`
+              ? `${formatBytes(store.progress.bytes_left)} remaining`
               : store.statusMessage
           }
         />
