@@ -487,11 +487,19 @@ class FoldForegroundService : Service() {
                 updatePostedNotification(this)
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Keep foreground service running when app UI card is swiped away from Recents.
+        // Stop background work and release wake locks immediately when the user closes the app.
+        releaseWriteWakeLock()
+        currentState = "paused"
+        lastPauseReason = "Stopped when app closed"
+        FoldJni.nativePauseJob("Stopped when app closed")
+        runningInService.set(false)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        isForegroundActive = false
+        stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 
