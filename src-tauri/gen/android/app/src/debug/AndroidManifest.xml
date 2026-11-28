@@ -12,5 +12,9 @@
             android:name="app.fold.archiver.JournalKillTestService"
             android:exported="false"
             android:process=":killtest" />
+
+        <service
+            android:name="app.fold.archiver.DebugChaosService"
+            android:exported="true" />
     </application>
 </manifest>
