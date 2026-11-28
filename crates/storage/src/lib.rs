@@ -3,6 +3,7 @@ pub mod fake;
 pub mod journal;
 pub mod probe;
 pub mod real;
+pub mod saf;
 pub mod traits;
 
 pub use error::StorageError;
@@ -13,11 +14,15 @@ pub use journal::{
     parse_and_verify_lines, JournalEntryMeta, JournalEnvelope, JournalRecord, SourceFileInfo,
 };
 pub use probe::{
-    evaluate_probe_measurements, free_bytes_at, probe_space_saver_support, SpaceSaverProbeResult,
+    evaluate_probe_measurements, free_bytes_at, probe_space_saver_support, probe_storage_provider,
+    probe_storage_provider_with_size, SpaceSaverProbeResult,
 };
 pub use real::{
     read_motw_stream, write_motw_stream, DirOutput, FileJournal, FileSourceManager, FileStorage,
 };
+#[cfg(unix)]
+pub use saf::SafFdStorage;
+pub use saf::{SafOutput, SafSourceManager, SafTreeBridge};
 pub use traits::{Journal, Output, SourceManager, Storage};
 
 #[cfg(test)]
@@ -167,5 +172,42 @@ mod tests {
 
         let propagated = read_motw_stream(&out_dir.join("payload.txt")).unwrap();
         assert_eq!(propagated, zone);
+    }
+
+    #[test]
+    fn test_probe_storage_provider_falls_back_when_truncate_fails() {
+        struct NoTruncateStorage(Vec<u8>);
+        impl Storage for NoTruncateStorage {
+            fn len(&self) -> Result<u64, StorageError> {
+                Ok(self.0.len() as u64)
+            }
+            fn read_at(&self, buf: &mut [u8], offset: u64) -> Result<usize, StorageError> {
+                let start = (offset as usize).min(self.0.len());
+                let n = (self.0.len() - start).min(buf.len());
+                buf[..n].copy_from_slice(&self.0[start..start + n]);
+                Ok(n)
+            }
+            fn write_at(&mut self, buf: &[u8], offset: u64) -> Result<usize, StorageError> {
+                let end = offset as usize + buf.len();
+                if self.0.len() < end {
+                    self.0.resize(end, 0);
+                }
+                self.0[offset as usize..end].copy_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn truncate(&mut self, _len: u64) -> Result<(), StorageError> {
+                Err(StorageError::Unsupported(
+                    "Cloud provider does not support ftruncate".into(),
+                ))
+            }
+            fn sync(&mut self) -> Result<(), StorageError> {
+                Ok(())
+            }
+        }
+
+        let mut st = NoTruncateStorage(Vec::new());
+        let res = probe_storage_provider_with_size(&mut st, 64 * 1024, &|| Ok(100_000_000));
+        assert!(!res.supported);
+        assert!(res.reason.contains("cannot truncate"));
     }
 }
