@@ -7,9 +7,11 @@ import {
   Archive,
   ArrowLeft,
   Check,
+  Download,
   FolderOutput,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
   Settings,
   X,
@@ -44,6 +46,7 @@ import {
   SpaceSaverProbeResult,
   StartupRecoveryInfo,
   ThemePreference,
+  UpdateCheckResult,
 } from "./types";
 
 const formatBytes = formatSpaceBytes;
@@ -219,6 +222,14 @@ export default function App() {
           }
         })
         .catch(() => {});
+
+      if (
+        typeof window !== "undefined" &&
+        "__TAURI_INTERNALS__" in window &&
+        useFoldStore.getState().autoCheckUpdates
+      ) {
+        void runCheckForUpdate(true);
+      }
     } catch {
       // Ignore outside Tauri runtime
     }
@@ -511,6 +522,53 @@ export default function App() {
     await invoke("cancel_current_job");
   }
 
+  async function runCheckForUpdate(silent: boolean) {
+    if (!silent) {
+      store.setUpdateState("checking", "Checking GitHub Releases...");
+    }
+    try {
+      const info = await invoke<UpdateCheckResult>("check_for_update");
+      store.setUpdateResult(info);
+      if (info.update_available) {
+        const assetNote = info.asset_name
+          ? `Package: ${info.asset_name}`
+          : "No installer asset uploaded yet for this platform.";
+        store.setUpdateState(
+          "available",
+          `Fold ${info.tag_name} is available (installed v${info.current_version}). ${assetNote}`
+        );
+      } else if (!silent) {
+        store.setUpdateState(
+          "up_to_date",
+          `Up to date (installed v${info.current_version}, latest ${info.tag_name}).`
+        );
+      }
+    } catch (err) {
+      if (!silent) {
+        store.setUpdateState("error", `Update check failed: ${String(err)}`);
+      }
+    }
+  }
+
+  async function runInstallUpdate() {
+    const info = store.updateInfo;
+    if (!info?.asset_url || !info.asset_name) return;
+    store.setUpdateState("installing", `Downloading ${info.asset_name}...`);
+    try {
+      const msg = await invoke<string>("install_update", {
+        assetUrl: info.asset_url,
+        assetName: info.asset_name,
+      });
+      if (msg.startsWith("NEEDS_PERMISSION:")) {
+        store.setUpdateState("error", msg.replace("NEEDS_PERMISSION:", "").trim());
+      } else {
+        store.setUpdateState("available", msg);
+      }
+    } catch (err) {
+      store.setUpdateState("error", `Update failed: ${String(err)}`);
+    }
+  }
+
   async function handlePathsDropped(paths: string[]) {
     if (paths.length === 0) return;
     try {
@@ -728,6 +786,38 @@ export default function App() {
               >
                 <Mono truncate>{intentRejection.name}</Mono>
                 <p className="body-sm">{intentRejection.reason}</p>
+              </Card>
+            )}
+
+            {store.updateInfo?.update_available && (
+              <Card
+                tone="safe"
+                compact
+                title={`Update available: ${store.updateInfo.tag_name}`}
+                headerRight={<Badge tone="accent">{store.updateInfo.platform}</Badge>}
+              >
+                <Mono truncate>
+                  {store.updateMessage ||
+                    `Installed v${store.updateInfo.current_version} -> ${store.updateInfo.tag_name}`}
+                </Mono>
+                <div className="row wrap">
+                  {store.updateInfo.asset_url && store.updateInfo.asset_name && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={store.updateStatus === "installing"}
+                      icon={<Download size={16} strokeWidth={1.5} />}
+                      onClick={() => void runInstallUpdate()}
+                    >
+                      {store.updateStatus === "installing"
+                        ? "Downloading..."
+                        : `Get ${store.updateInfo.platform === "android" ? "APK" : "Installer"}`}
+                    </Button>
+                  )}
+                  <Button size="sm" onClick={() => navigateTo("settings")}>
+                    Details
+                  </Button>
+                </div>
               </Card>
             )}
 
@@ -1185,6 +1275,56 @@ export default function App() {
               <Mono muted>
                 Active writes hold a partial wake lock only while writing and release it on pause or finish.
               </Mono>
+            </Card>
+
+            <Card
+              title="Updates"
+              compact
+              headerRight={
+                <Badge tone={store.updateInfo?.update_available ? "accent" : "neutral"}>
+                  {`v${store.updateInfo?.current_version ?? "0.1.0"}`}
+                </Badge>
+              }
+            >
+              <label className="checkbox">
+                <input
+                  type="checkbox"
+                  checked={store.autoCheckUpdates}
+                  onChange={(e) => store.setAutoCheckUpdates(e.target.checked)}
+                />
+                <span>Check GitHub Releases automatically on launch</span>
+              </label>
+              <div className="row wrap">
+                <Button
+                  size="sm"
+                  disabled={
+                    store.updateStatus === "checking" || store.updateStatus === "installing"
+                  }
+                  icon={<RefreshCw size={16} strokeWidth={1.5} />}
+                  onClick={() => void runCheckForUpdate(false)}
+                >
+                  {store.updateStatus === "checking" ? "Checking..." : "Check for updates"}
+                </Button>
+                {store.updateInfo?.update_available &&
+                  store.updateInfo.asset_url &&
+                  store.updateInfo.asset_name && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={store.updateStatus === "installing"}
+                      icon={<Download size={16} strokeWidth={1.5} />}
+                      onClick={() => void runInstallUpdate()}
+                    >
+                      {store.updateStatus === "installing"
+                        ? "Downloading..."
+                        : `Download & install (${store.updateInfo.tag_name})`}
+                    </Button>
+                  )}
+              </div>
+              {store.updateMessage && <Mono muted>{store.updateMessage}</Mono>}
+              {store.updateInfo?.release_notes && (
+                <p className="body-sm">{store.updateInfo.release_notes}</p>
+              )}
             </Card>
           </>
         )}
