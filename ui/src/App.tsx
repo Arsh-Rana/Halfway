@@ -3,18 +3,18 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  Archive,
   AlertTriangle,
-  CheckCircle2,
+  Archive,
+  Check,
   FolderOutput,
-  HardDrive,
   Moon,
   Play,
   RotateCcw,
   Shield,
   Sun,
-  XOctagon,
+  X,
 } from "lucide-react";
+import { Badge, Button, Card, Mono, ProgressBar } from "./components";
 import { useFoldStore } from "./store";
 import { ArchiveOverview, OperationMode, ProgressEvent, RecoveryReport } from "./types";
 
@@ -33,7 +33,7 @@ export default function App() {
   const rowVirtualizer = useVirtualizer({
     count: entries.length,
     getScrollElement: () => listParentRef.current,
-    estimateSize: () => 36,
+    estimateSize: () => 32,
     overscan: 10,
   });
 
@@ -64,7 +64,7 @@ export default function App() {
       store.setStatusMessage(
         overview.dry_run
           ? `${overview.dry_run.preflight_summary} (${overview.format}, ${overview.entries.length} entries)`
-          : `Detected ${overview.format} (${overview.entries.length} entries) — ${overview.capabilities.notes}`
+          : `${overview.format}, ${overview.entries.length} entries — ${overview.capabilities.notes}`
       );
     } catch (err) {
       store.setStatusMessage(`Inspect error: ${String(err)}`);
@@ -102,8 +102,8 @@ export default function App() {
         });
         store.setStatusMessage(
           summary.cancelled
-            ? `Cancelled safely: extracted ${summary.extracted_count} files, freed ${formatBytes(summary.bytes_freed)}. Remaining archive is valid.`
-            : `Extracted ${summary.extracted_count} files and freed ${formatBytes(summary.bytes_freed)}.`
+            ? `Cancelled. Extracted ${summary.extracted_count} files, freed ${formatBytes(summary.bytes_freed)}. Archive intact.`
+            : `Extracted ${summary.extracted_count} files. Freed ${formatBytes(summary.bytes_freed)}.`
         );
       } else {
         const summary = await invoke<{
@@ -119,8 +119,8 @@ export default function App() {
         });
         store.setStatusMessage(
           summary.cancelled
-            ? `Cancelled safely: packed ${summary.packed_count} files, freed ${formatBytes(summary.bytes_freed)}.`
-            : `Compressed ${summary.packed_count} files and freed ${formatBytes(summary.bytes_freed)}.`
+            ? `Cancelled. Packed ${summary.packed_count} files, freed ${formatBytes(summary.bytes_freed)}.`
+            : `Packed ${summary.packed_count} files. Freed ${formatBytes(summary.bytes_freed)}.`
         );
       }
     } catch (err) {
@@ -145,7 +145,7 @@ export default function App() {
         });
       }
       store.setRecoveryReport(null);
-      store.setStatusMessage("Recovery resumed and completed safely.");
+      store.setStatusMessage("Resumed and completed.");
     } catch (err) {
       store.setStatusMessage(`Resume failed: ${String(err)}`);
     } finally {
@@ -177,68 +177,93 @@ export default function App() {
     <div className="app-shell" onDragOver={(e) => e.preventDefault()} onDrop={handleDrop}>
       <header className="topbar">
         <div className="brand">
-          <Archive size={22} />
+          <Archive size={16} strokeWidth={1.5} />
           <h1>Fold</h1>
-          <span className="subtitle">Zero-double-disk archiver</span>
+          {store.overview && <Badge tone="accent">{store.overview.format}</Badge>}
         </div>
-        <button className="icon-btn" onClick={store.toggleTheme} aria-label="Toggle theme">
-          {store.theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
-        </button>
+        <div className="row">
+          <div className="tabs">
+            <Button
+              size="sm"
+              variant={store.direction === "extract" ? "primary" : "default"}
+              icon={<FolderOutput size={16} strokeWidth={1.5} />}
+              onClick={() => store.setDirection("extract")}
+            >
+              Extract
+            </Button>
+            <Button
+              size="sm"
+              variant={store.direction === "compress" ? "primary" : "default"}
+              icon={<Archive size={16} strokeWidth={1.5} />}
+              onClick={() => store.setDirection("compress")}
+            >
+              Compress
+            </Button>
+          </div>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={store.toggleTheme}
+            aria-label="Toggle theme"
+            icon={
+              store.theme === "dark" ? (
+                <Sun size={16} strokeWidth={1.5} />
+              ) : (
+                <Moon size={16} strokeWidth={1.5} />
+              )
+            }
+          />
+        </div>
       </header>
-
-      <div className="tabs">
-        <button
-          className={store.direction === "extract" ? "tab active" : "tab"}
-          onClick={() => store.setDirection("extract")}
-        >
-          <FolderOutput size={16} /> Extract
-        </button>
-        <button
-          className={store.direction === "compress" ? "tab active" : "tab"}
-          onClick={() => store.setDirection("compress")}
-        >
-          <Archive size={16} /> Compress
-        </button>
-      </div>
 
       {store.recoveryReport &&
         typeof store.recoveryReport.state === "object" &&
         "InProgress" in store.recoveryReport.state && (
-          <div className="recovery-card">
-            <RotateCcw size={20} />
-            <div className="recovery-body">
-              <strong>Interrupted {store.recoveryReport.direction} job found</strong>
-              <span>{store.recoveryReport.plain_language_summary}</span>
-            </div>
-            <button className="btn primary" onClick={handleResume} disabled={store.isRunning}>
-              Resume Safely
-            </button>
-          </div>
+          <Card
+            tone="caution"
+            compact
+            title={`Interrupted ${store.recoveryReport.direction} job`}
+            headerRight={
+              <Button
+                size="sm"
+                variant="caution"
+                onClick={handleResume}
+                disabled={store.isRunning}
+                icon={<RotateCcw size={16} strokeWidth={1.5} />}
+              >
+                Resume
+              </Button>
+            }
+          >
+            <span className="body-sm">{store.recoveryReport.plain_language_summary}</span>
+          </Card>
         )}
 
-      <section className="card inputs-card">
+      <Card title={store.direction === "extract" ? "Extract Archive" : "Compress Directory"}>
         <div className="field">
-          <label>Archive Path (.zip, .tar.gz, .7z, .rar, ...)</label>
+          <label className="field__label">Archive path</label>
           <div className="row">
             <input
               type="text"
+              className="input mono"
               placeholder="D:\archives\bundle.zip"
               value={store.archivePath}
               onChange={(e) => store.setArchivePath(e.target.value)}
             />
             {store.direction === "extract" && (
-              <button className="btn" onClick={handleInspect} disabled={store.isRunning}>
+              <Button onClick={handleInspect} disabled={store.isRunning}>
                 Inspect
-              </button>
+              </Button>
             )}
           </div>
         </div>
 
         {store.direction === "extract" ? (
           <div className="field">
-            <label>Destination Folder</label>
+            <label className="field__label">Destination directory</label>
             <input
               type="text"
+              className="input mono"
               placeholder="D:\extracted"
               value={store.destDir}
               onChange={(e) => store.setDestDir(e.target.value)}
@@ -246,9 +271,10 @@ export default function App() {
           </div>
         ) : (
           <div className="field">
-            <label>Source Folder</label>
+            <label className="field__label">Source directory</label>
             <input
               type="text"
+              className="input mono"
               placeholder="D:\folder-to-pack"
               value={store.sourceDir}
               onChange={(e) => store.setSourceDir(e.target.value)}
@@ -257,20 +283,30 @@ export default function App() {
         )}
 
         <div className="mode-row">
-          <span className="label">Safety Mode:</span>
-          {(["Safe", "SpaceSaver", "MoveOnFinish"] as OperationMode[]).map((m) => (
-            <button
-              key={m}
-              className={`mode-pill ${store.mode === m ? "selected" : ""} ${
-                m !== "Safe" ? "destructive" : ""
-              }`}
-              onClick={() => store.setMode(m)}
-            >
-              {m === "Safe" && <Shield size={14} />}
-              {m !== "Safe" && <AlertTriangle size={14} />}
-              {m === "SpaceSaver" ? "Space-saver" : m === "MoveOnFinish" ? "Move-on-finish" : "Safe"}
-            </button>
-          ))}
+          <span className="field__label">Mode</span>
+          {(["Safe", "SpaceSaver", "MoveOnFinish"] as OperationMode[]).map((m) => {
+            const active = store.mode === m;
+            const variant = !active
+              ? "default"
+              : m === "Safe"
+                ? "safe"
+                : m === "MoveOnFinish"
+                  ? "caution"
+                  : "destructive";
+            const icon =
+              m === "Safe" ? (
+                <Shield size={16} strokeWidth={1.5} />
+              ) : (
+                <AlertTriangle size={16} strokeWidth={1.5} />
+              );
+            const label =
+              m === "SpaceSaver" ? "Space-saver" : m === "MoveOnFinish" ? "Move-on-finish" : "Safe";
+            return (
+              <Button key={m} size="sm" variant={variant} icon={icon} onClick={() => store.setMode(m)}>
+                {label}
+              </Button>
+            );
+          })}
         </div>
 
         <div className="options-row">
@@ -281,7 +317,7 @@ export default function App() {
                 checked={store.useRecycleBin}
                 onChange={(e) => store.setUseRecycleBin(e.target.checked)}
               />
-              Move originals to Recycle Bin instead of permanent delete
+              <span>Move originals to Recycle Bin before final delete</span>
             </label>
           )}
           {store.direction === "extract" && (
@@ -291,52 +327,63 @@ export default function App() {
                 checked={store.enableDedup}
                 onChange={(e) => store.setEnableDedup(e.target.checked)}
               />
-              Deduplicate identical files via hard-link
+              <span>Deduplicate identical files via hard-link</span>
             </label>
           )}
         </div>
 
         <div className="actions-row">
-          <button className="btn primary" onClick={requestRun} disabled={store.isRunning}>
-            <Play size={16} /> {store.direction === "extract" ? "Start Extract" : "Start Compress"}
-          </button>
+          <Button
+            variant="primary"
+            onClick={requestRun}
+            disabled={store.isRunning}
+            icon={<Play size={16} strokeWidth={1.5} />}
+          >
+            {store.direction === "extract" ? "Extract" : "Compress"}
+          </Button>
           {store.isRunning && (
-            <button className="btn danger" onClick={handleCancel}>
-              <XOctagon size={16} /> Cancel
-            </button>
+            <Button
+              variant="destructive"
+              onClick={handleCancel}
+              icon={<X size={16} strokeWidth={1.5} />}
+            >
+              Cancel
+            </Button>
           )}
         </div>
-      </section>
+      </Card>
 
-      <section className="card meter-card">
-        <div className="meter-header">
-          <div className="meter-title">
-            <HardDrive size={18} />
-            <span>Live Space-Freed Meter</span>
-          </div>
-          <strong>{formatBytes(store.progress?.bytes_freed ?? 0)} freed</strong>
-        </div>
-        <div className="progress-track">
-          <div className="progress-fill" style={{ width: `${pct}%` }} />
-        </div>
-        <div className="meter-meta">
-          <span>
-            {store.progress ? `${store.progress.done} / ${store.progress.total} files (${pct}%)` : "Idle"}
-          </span>
-          <span>
-            {store.progress
+      <Card
+        title="Disk & Progress"
+        compact
+        headerRight={
+          <Mono>
+            {`Freed ${formatBytes(store.progress?.bytes_freed ?? 0)}`}
+          </Mono>
+        }
+      >
+        <ProgressBar
+          value={pct}
+          tone={store.mode === "SpaceSaver" ? "safe" : "accent"}
+          label={
+            store.progress
+              ? `${store.progress.done} / ${store.progress.total} files (${pct}%)`
+              : "Idle"
+          }
+          readout={
+            store.progress
               ? `${formatBytes(store.progress.bytes_remaining)} remaining`
-              : store.statusMessage}
-          </span>
-        </div>
-      </section>
+              : store.statusMessage
+          }
+        />
+      </Card>
 
       {entries.length > 0 && (
-        <section className="card browser-card">
-          <div className="browser-header">
-            <strong>Archive Browser ({entries.length} entries)</strong>
-            <span>{store.selectedIndices.size} selected</span>
-          </div>
+        <Card
+          title={`Archive Entries (${entries.length})`}
+          compact
+          headerRight={<Mono muted>{`${store.selectedIndices.size} selected`}</Mono>}
+        >
           <div ref={listParentRef} className="virtual-list">
             <div
               style={{
@@ -366,38 +413,41 @@ export default function App() {
                         checked={store.selectedIndices.has(entry.index)}
                         onChange={() => store.toggleEntry(entry.index)}
                       />
-                      <span className="entry-name">{entry.name}</span>
+                      <Mono truncate>{entry.name}</Mono>
                     </label>
-                    <span className="entry-size">{formatBytes(entry.uncompressed_size)}</span>
+                    <Mono muted>{formatBytes(entry.uncompressed_size)}</Mono>
                   </div>
                 );
               })}
             </div>
           </div>
-        </section>
+        </Card>
       )}
 
       {store.showDestructiveConfirm && (
         <div className="modal-backdrop">
-          <div className="modal danger-modal">
-            <div className="modal-title">
-              <AlertTriangle size={22} color="#ef4444" />
-              <h3>Confirm Destructive Mode ({store.mode})</h3>
-            </div>
-            <p>
+          <Card
+            tone="destructive"
+            className="modal-card"
+            title={`Confirm ${store.mode === "SpaceSaver" ? "Space-saver" : "Move-on-finish"}`}
+            headerRight={<AlertTriangle size={16} strokeWidth={1.5} color="var(--destructive)" />}
+          >
+            <p className="body-sm">
               {store.direction === "extract"
-                ? "Space-saver mode shrinks and truncates the archive in-place as files are verified and written. This cannot be undone."
-                : "Original source files will be removed after each file is verified inside the archive."}
+                ? "Truncates the archive in-place as files are verified and written. This cannot be undone."
+                : "Deletes or moves original source files after read-back verification inside the archive."}
             </p>
             <div className="modal-actions">
-              <button className="btn" onClick={() => store.setShowDestructiveConfirm(false)}>
-                Cancel
-              </button>
-              <button className="btn danger" onClick={executeJob}>
-                <CheckCircle2 size={16} /> Confirm & Run
-              </button>
+              <Button onClick={() => store.setShowDestructiveConfirm(false)}>Cancel</Button>
+              <Button
+                variant="destructive"
+                onClick={executeJob}
+                icon={<Check size={16} strokeWidth={1.5} />}
+              >
+                Confirm & Run
+              </Button>
             </div>
-          </div>
+          </Card>
         </div>
       )}
     </div>
