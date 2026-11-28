@@ -1283,7 +1283,7 @@ export default function App() {
               compact
               headerRight={
                 <Badge tone={store.updateInfo?.update_available ? "accent" : "neutral"}>
-                  {`v${store.updateInfo?.current_version ?? "0.6.0"}`}
+                  {`v${store.updateInfo?.current_version ?? "0.6.1"}`}
                 </Badge>
               }
             >

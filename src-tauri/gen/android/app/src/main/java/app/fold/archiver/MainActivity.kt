@@ -1,21 +1,63 @@
 package app.fold.archiver
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.enableEdgeToEdge
+import java.io.File
 
 class MainActivity : TauriActivity() {
     override val handleBackNavigation: Boolean = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        cleanupPreviousVersionData()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         FoldForegroundService.attachAppContext(this)
         FoldForegroundService.ensureNotificationPermission(this)
         handleArchiveIntent(intent)
+    }
+
+    /**
+     * One-time-per-version cleanup of leftover caches, update APKs, temp spools,
+     * and stale journals from previous app versions.
+     */
+    private fun cleanupPreviousVersionData() {
+        val prefs = getSharedPreferences("halfway_prefs", Context.MODE_PRIVATE)
+        val currentVersion = "${BuildConfig.VERSION_NAME}-${BuildConfig.VERSION_CODE}"
+        if (prefs.getString("last_cleaned_version", null) == currentVersion) {
+            return
+        }
+
+        val dirsToClear = mutableListOf(
+            cacheDir,
+            File(filesDir, "tmp"),
+            File(filesDir, "updates"),
+            File(filesDir, "fold-updates"),
+        )
+        externalCacheDir?.let { dirsToClear.add(it) }
+        if (!FoldForegroundService.isForegroundActive) {
+            dirsToClear.add(File(filesDir, "journals"))
+        }
+
+        for (dir in dirsToClear) {
+            if (dir.exists()) {
+                dir.listFiles()?.forEach { child -> child.deleteRecursively() }
+            }
+        }
+        filesDir.listFiles()?.forEach { file ->
+            if (file.isFile && (file.name.endsWith(".apk") || file.name.endsWith(".tmp"))) {
+                file.delete()
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            deleteSharedPreferences("fold_prefs")
+        }
+
+        prefs.edit().putString("last_cleaned_version", currentVersion).apply()
     }
 
     override fun onNewIntent(intent: Intent) {
