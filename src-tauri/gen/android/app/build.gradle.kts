@@ -14,17 +14,51 @@ val tauriProperties = Properties().apply {
     }
 }
 
+val cargoVersion = run {
+    val cargoToml = file("../../../Cargo.toml")
+    if (cargoToml.exists()) {
+        Regex("""(?m)^version\s*=\s*"([^"]+)"""")
+            .find(cargoToml.readText())
+            ?.groupValues
+            ?.get(1)
+            ?: tauriProperties.getProperty("tauri.android.versionName", "0.1.0")
+    } else {
+        tauriProperties.getProperty("tauri.android.versionName", "0.1.0")
+    }
+}
+
+val computedVersionCode = run {
+    val base = cargoVersion.substringBefore('-')
+    val parts = base.split('.').mapNotNull { it.toIntOrNull() }
+    val major = parts.getOrElse(0) { 0 }
+    val minor = parts.getOrElse(1) { 1 }
+    val patch = parts.getOrElse(2) { 0 }
+    major * 1_000_000 + minor * 1_000 + patch
+}
+
 android {
     compileSdk = 37
     namespace = "app.fold.archiver"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "app.fold.archiver"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 37
-        versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
-        versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        versionCode = (project.findProperty("versionCode")?.toString()?.toIntOrNull())
+            ?: computedVersionCode
+        versionName = cargoVersion
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+    signingConfigs {
+        val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+        if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: ""
+            }
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -40,12 +74,16 @@ android {
             }
         }
         getByName("release") {
-            optimization {
-               enable = true
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfigs.findByName("release")?.let {
+                signingConfig = it
             }
             proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
                 *fileTree(".") {
-                  include("**/*.pro")
+                  include("proguard-*.pro")
                   exclude("build/**")
                 }.files.toTypedArray()
             )
