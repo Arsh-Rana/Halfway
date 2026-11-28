@@ -1,18 +1,19 @@
 use crate::{
-    cancel_job_internal, pause_job_internal, read_startup_recovery_json,
-    resume_active_job_blocking, run_extract_blocking_jni, JobControl,
+    cancel_job_internal, inspect_incoming_uri_json, pause_job_internal, read_startup_recovery_json,
+    resume_active_job_blocking, run_extract_blocking_jni, set_pending_intent, JobControl,
 };
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::{JNIEnv, JavaVM};
 use std::fs::File;
+use std::io::Write;
 use std::os::unix::io::{FromRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use storage::{
-    is_permission_or_media_lost, DirOutput, FileJournal, Output, SafFdStorage, SafOutput,
-    SafTreeBridge, Storage, StorageError,
+    is_permission_or_media_lost, DirOutput, FileJournal, FileStorage, Output, SafFdStorage,
+    SafOutput, SafTreeBridge, Storage, StorageError,
 };
 
 struct AndroidRuntimeState {
@@ -209,6 +210,55 @@ pub(crate) fn open_saf_storage_from_uri(uri: &str, mode: &str) -> Result<SafFdSt
             Err(StorageError::Other(msg))
         }
     }
+}
+
+/// Opens a `content://` URI using its detached fd directly (`SafFdStorage`) with zero copying.
+/// Only spools to app-private `filesDir/tmp` if the provider returned a non-seekable pipe/stream,
+/// strictly capped at `SafetyPolicy::default().max_total_size` to block hostile stream bombs.
+pub(crate) fn open_content_storage(
+    uri: &str,
+    writable: bool,
+) -> Result<(Box<dyn Storage>, bool), StorageError> {
+    let storage = match open_saf_storage_from_uri(uri, if writable { "rw" } else { "r" }) {
+        Ok(s) => s,
+        Err(_) if writable => open_saf_storage_from_uri(uri, "r")?,
+        Err(e) => return Err(e),
+    };
+
+    if storage.is_seekable() {
+        return Ok((Box::new(storage), false));
+    }
+
+    // Fallback for non-seekable pipe/socket content:// streams (e.g. direct download streams)
+    let rt = ANDROID_RUNTIME
+        .get()
+        .ok_or_else(|| StorageError::Other("Android runtime not initialized".into()))?;
+    let tmp_dir = rt.files_dir.join("tmp");
+    std::fs::create_dir_all(&tmp_dir)?;
+    let spool_path = tmp_dir.join(format!("intent-{:016x}.spool", std::process::id()));
+    let max_bytes = engine::SafetyPolicy::default().max_total_size;
+    {
+        let mut spool = File::create(&spool_path)?;
+        let mut total = 0u64;
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = storage.read_at(&mut buf, total)?;
+            if n == 0 {
+                break;
+            }
+            total = total.saturating_add(n as u64);
+            if total > max_bytes {
+                let _ = std::fs::remove_file(&spool_path);
+                return Err(StorageError::ZipBomb(format!(
+                    "Streamed content exceeds safety limit ({} bytes)",
+                    max_bytes
+                )));
+            }
+            spool.write_all(&buf[..n])?;
+        }
+        spool.sync_all()?;
+    }
+    Ok((Box::new(FileStorage::open(&spool_path)?), true))
 }
 
 pub(crate) fn open_saf_output_from_uri(
@@ -734,6 +784,37 @@ pub extern "system" fn Java_app_fold_archiver_FoldJni_nativeReadStartupRecovery(
     _class: JClass,
 ) -> jstring {
     let json = read_startup_recovery_json();
+    jstring_out(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_fold_archiver_FoldJni_nativeNotifyIncomingIntent(
+    mut env: JNIEnv,
+    _class: JClass,
+    uri: JString,
+    display_name: JString,
+) {
+    let Ok(uri_s) = env.get_string(&uri).map(String::from) else {
+        return;
+    };
+    let name_s = env
+        .get_string(&display_name)
+        .ok()
+        .map(String::from)
+        .unwrap_or_else(|| uri_s.clone());
+    set_pending_intent(uri_s, name_s);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_fold_archiver_FoldJni_nativeInspectIncomingUri(
+    mut env: JNIEnv,
+    _class: JClass,
+    uri: JString,
+) -> jstring {
+    let Ok(uri_s) = env.get_string(&uri).map(String::from) else {
+        return jstring_out(&mut env, "{\"error\":\"invalid uri\"}");
+    };
+    let json = inspect_incoming_uri_json(&uri_s);
     jstring_out(&mut env, &json)
 }
 

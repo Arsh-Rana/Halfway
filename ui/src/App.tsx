@@ -61,6 +61,9 @@ export default function App() {
   const store = useFoldStore();
   const [nativeDragOver, setNativeDragOver] = useState(false);
   const [pausedReason, setPausedReason] = useState<string | null>(null);
+  const [intentRejection, setIntentRejection] = useState<{ name: string; reason: string } | null>(
+    null
+  );
   const [showManualPaths, setShowManualPaths] = useState(false);
   const [isCompactPhone, setIsCompactPhone] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth <= 600 : false
@@ -123,6 +126,7 @@ export default function App() {
 
     let unlistenProgress: (() => void) | null = null;
     let unlistenJobState: (() => void) | null = null;
+    let unlistenIntent: (() => void) | null = null;
     let unlistenDragDrop: (() => void) | null = null;
 
     try {
@@ -164,6 +168,14 @@ export default function App() {
           unlistenJobState = fn;
         })
         .catch(() => {});
+
+      listen<{ uri: string; display_name: string }>("fold://incoming-intent", (event) => {
+        void handleIncomingIntent(event.payload.uri, event.payload.display_name);
+      })
+        .then((fn) => {
+          unlistenIntent = fn;
+        })
+        .catch(() => {});
     } catch {
       // Ignore outside Tauri runtime
     }
@@ -199,6 +211,14 @@ export default function App() {
           }
         })
         .catch(() => {});
+
+      invoke<{ uri: string; display_name: string } | null>("take_pending_intent")
+        .then((intent) => {
+          if (intent) {
+            void handleIncomingIntent(intent.uri, intent.display_name);
+          }
+        })
+        .catch(() => {});
     } catch {
       // Ignore outside Tauri runtime
     }
@@ -206,9 +226,39 @@ export default function App() {
     return () => {
       unlistenProgress?.();
       unlistenJobState?.();
+      unlistenIntent?.();
       unlistenDragDrop?.();
     };
   }, []);
+
+  async function handleIncomingIntent(uri: string, displayName: string) {
+    setIntentRejection(null);
+    store.setDirection("extract");
+    store.setArchivePath(uri);
+    try {
+      const overview = await invoke<ArchiveOverview>("inspect_archive", {
+        archivePath: uri,
+      });
+      store.setOverview(overview);
+      const startupRec = await invoke<StartupRecoveryInfo | null>("get_recovery_info", {
+        archivePath: uri,
+        targetDir: store.destDir,
+      }).catch(() => null);
+      store.setStartupRecovery(startupRec);
+      store.setStatusMessage(
+        overview.dry_run
+          ? `${displayName}: ${overview.dry_run.preflight_summary}`
+          : `${displayName}: ${overview.format}, ${overview.entries.length} entries`
+      );
+      navigateTo(startupRec ? "resume" : "preflight");
+    } catch (err) {
+      const reason = String(err);
+      setIntentRejection({ name: displayName || uri, reason });
+      store.setOverview(null);
+      store.setStatusMessage(reason);
+      store.setScreen("home", false);
+    }
+  }
 
   async function handleInspect() {
     if (!store.archivePath.trim()) return;
@@ -665,6 +715,22 @@ export default function App() {
       <main className="app-main">
         {store.screen === "home" && (
           <>
+            {intentRejection && (
+              <Card
+                tone="destructive"
+                compact
+                title="Cannot open file"
+                headerRight={
+                  <Button size="sm" variant="ghost" onClick={() => setIntentRejection(null)}>
+                    Dismiss
+                  </Button>
+                }
+              >
+                <Mono truncate>{intentRejection.name}</Mono>
+                <p className="body-sm">{intentRejection.reason}</p>
+              </Card>
+            )}
+
             {store.startupRecovery && (
               <Card tone="caution" compact title="Interrupted job found">
                 <p className="body-sm">

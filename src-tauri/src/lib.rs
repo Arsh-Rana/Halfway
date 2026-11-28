@@ -5,12 +5,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use engine::{
-    advise_operation_mode, compress_zip, describe_recovery_state, detect_format, dry_run_extract,
-    enforce_probe_for_mode, extract_zip_with_options, finalize_partial_compress,
-    finalize_partial_extract, parse_central_directory, preview_archive_nested, resume_compress_zip,
-    resume_extract_zip, ArchiveFormat, CompressSummary, DeletePolicy, DryRunReport, EngineError,
-    ExtractOptions, ExtractSummary, FormatCapabilities, OperationMode, PreviewNode, ProgressEvent,
-    RecoveryReport, RecoveryState, SafetyPolicy, StorageAdvice,
+    advise_operation_mode, check_zip_bomb, compress_zip, describe_recovery_state, detect_format,
+    dry_run_extract, enforce_probe_for_mode, extract_fold, extract_tar_gz,
+    extract_zip_with_options, finalize_partial_compress, finalize_partial_extract,
+    parse_central_directory, parse_fold_footer, preview_archive_nested, resume_compress_zip,
+    resume_extract_zip, validate_entry_path_or_dir, ArchiveFormat, CompressSummary, DeletePolicy,
+    DryRunReport, EngineError, ExtractOptions, ExtractSummary, FormatCapabilities, OperationMode,
+    PreviewNode, ProgressEvent, RecoveryReport, RecoveryState, SafetyPolicy, StorageAdvice,
 };
 use storage::{
     is_permission_or_media_lost, probe_space_saver_support, DirOutput, FileJournal,
@@ -123,6 +124,45 @@ struct JobStateEvent<'a> {
 fn emit_job_state_global(state: &str, reason: Option<&str>) {
     if let Some(app) = current_app_handle() {
         let _ = app.emit("fold://job-state", JobStateEvent { state, reason });
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct IncomingIntent {
+    pub uri: String,
+    pub display_name: String,
+}
+
+static PENDING_INTENT: OnceLock<Mutex<Option<IncomingIntent>>> = OnceLock::new();
+
+fn pending_intent_slot() -> &'static Mutex<Option<IncomingIntent>> {
+    PENDING_INTENT.get_or_init(|| Mutex::new(None))
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn set_pending_intent(uri: String, display_name: String) {
+    let payload = IncomingIntent { uri, display_name };
+    if let Ok(mut slot) = pending_intent_slot().lock() {
+        *slot = Some(payload.clone());
+    }
+    if let Some(app) = current_app_handle() {
+        let _ = app.emit("fold://incoming-intent", payload);
+    }
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn inspect_incoming_uri_json(uri: &str) -> String {
+    match commands::inspect_archive_with_meta(uri) {
+        Ok((overview, spooled_copy, used_direct_fd)) => serde_json::json!({
+            "format": overview.format,
+            "capabilities": overview.capabilities,
+            "entries_count": overview.entries.len(),
+            "dry_run": overview.dry_run,
+            "used_direct_fd": used_direct_fd,
+            "spooled_copy": spooled_copy,
+        })
+        .to_string(),
+        Err(e) => serde_json::json!({ "error": e }).to_string(),
     }
 }
 
@@ -623,35 +663,192 @@ mod commands {
         probe_space_saver_support(probe_dir).map_err(|e| e.to_string())
     }
 
-    #[tauri::command]
-    pub fn inspect_archive(archive_path: String) -> Result<ArchiveOverview, String> {
-        let p = PathBuf::from(&archive_path);
-        let storage = FileStorage::open(&p).map_err(|e| e.to_string())?;
-        let format = detect_format(&storage).map_err(|e| e.to_string())?;
-        let capabilities = format.capabilities();
-        let nested_preview = preview_archive_nested(&storage, 3).unwrap_or_default();
+    fn open_inspect_storage(archive_path: &str) -> Result<(Box<dyn Storage>, bool), String> {
+        #[cfg(target_os = "android")]
+        if archive_path.starts_with("content://") {
+            return android_saf::open_content_storage(archive_path, false).map_err(|e| e.to_string());
+        }
 
-        let (entries, dry_run) = if format == ArchiveFormat::Zip {
-            let ents = parse_central_directory(&storage).map_err(|e| e.to_string())?;
-            let dr = dry_run_extract(&storage, &SafetyPolicy::default()).ok();
-            (ents, dr)
-        } else {
-            (Vec::new(), None)
+        let s = FileStorage::open(std::path::Path::new(archive_path)).map_err(|e| e.to_string())?;
+        Ok((Box::new(s), false))
+    }
+
+    pub(crate) fn inspect_archive_with_meta(
+        archive_path: &str,
+    ) -> Result<(ArchiveOverview, bool, bool), String> {
+        let used_direct_fd = archive_path.starts_with("content://");
+        let (storage, spooled_copy) = open_inspect_storage(archive_path)?;
+        let format = detect_format(storage.as_ref()).map_err(|e| e.to_string())?;
+        if format == ArchiveFormat::Unknown {
+            return Err(
+                "Unsupported or unknown archive format: magic bytes did not match .zip, .fold, or .tar.gz."
+                    .into(),
+            );
+        }
+
+        let capabilities = format.capabilities();
+        if capabilities.requires_sandboxed_worker {
+            return Err(format!(
+                "{:?} requires IsolatedParserService (android:isolatedProcess), which is not bundled in this build.",
+                format
+            ));
+        }
+        if !capabilities.can_extract {
+            return Err(capabilities.notes.clone());
+        }
+
+        let policy = SafetyPolicy::default();
+        let nested_preview = preview_archive_nested(storage.as_ref(), 3).unwrap_or_default();
+        let archive_len = storage.len().map_err(|e| e.to_string())?;
+
+        let (entries, dry_run) = match format {
+            ArchiveFormat::Zip => {
+                let ents = parse_central_directory(storage.as_ref()).map_err(|e| e.to_string())?;
+                let mut total_uncompressed = 0u64;
+                for (idx, e) in ents.iter().enumerate() {
+                    validate_entry_path_or_dir(&e.name).map_err(|err| err.to_string())?;
+                    total_uncompressed = total_uncompressed.saturating_add(e.uncompressed_size);
+                    check_zip_bomb(
+                        &policy,
+                        idx + 1,
+                        total_uncompressed,
+                        e.compressed_size,
+                        e.uncompressed_size,
+                    )
+                    .map_err(|err| err.to_string())?;
+                }
+                let dr = dry_run_extract(storage.as_ref(), &policy).ok();
+                (ents, dr)
+            }
+            ArchiveFormat::Fold => {
+                let footer = parse_fold_footer(storage.as_ref()).map_err(|e| e.to_string())?;
+                let mut total_uncompressed = 0u64;
+                let mut ents = Vec::with_capacity(footer.entries.len());
+                for (idx, e) in footer.entries.iter().enumerate() {
+                    validate_entry_path_or_dir(&e.name).map_err(|err| err.to_string())?;
+                    total_uncompressed = total_uncompressed.saturating_add(e.plain_size);
+                    check_zip_bomb(
+                        &policy,
+                        idx + 1,
+                        total_uncompressed,
+                        e.payload_len,
+                        e.plain_size,
+                    )
+                    .map_err(|err| err.to_string())?;
+                    ents.push(JournalEntryMeta {
+                        index: e.index,
+                        name: e.name.clone(),
+                        header_offset: e.block_offset,
+                        data_offset: e.payload_offset,
+                        compressed_size: e.payload_len,
+                        uncompressed_size: e.plain_size,
+                        crc32: e.plain_crc32,
+                        sha256: None,
+                        compression_method: 93, // Zstd in .fold
+                    });
+                }
+                let dr = DryRunReport {
+                    file_count: ents.len(),
+                    archive_bytes: archive_len,
+                    total_uncompressed,
+                    total_compressed: archive_len,
+                    unsafe_paths: Vec::new(),
+                    space_needed_safe: archive_len.saturating_add(total_uncompressed),
+                    space_needed_space_saver: total_uncompressed.max(archive_len),
+                    needs_extra_free_bytes: total_uncompressed.saturating_sub(archive_len),
+                    peak_bytes_space_saver: archive_len.max(total_uncompressed),
+                    peak_bytes_normal: archive_len.saturating_add(total_uncompressed),
+                    saves_bytes_vs_normal: archive_len.min(total_uncompressed),
+                    preflight_summary: format!(
+                        "{} file(s), {} uncompressed inside .fold container.",
+                        ents.len(),
+                        engine::format_human_bytes(total_uncompressed)
+                    ),
+                };
+                (ents, Some(dr))
+            }
+            ArchiveFormat::TarGz => {
+                let nodes =
+                    preview_archive_nested(storage.as_ref(), 1).map_err(|e| e.to_string())?;
+                let mut total_uncompressed = 0u64;
+                let mut ents = Vec::with_capacity(nodes.len());
+                for (idx, node) in nodes.iter().enumerate() {
+                    validate_entry_path_or_dir(&node.name).map_err(|err| err.to_string())?;
+                    total_uncompressed = total_uncompressed.saturating_add(node.uncompressed_size);
+                    check_zip_bomb(
+                        &policy,
+                        idx + 1,
+                        total_uncompressed,
+                        archive_len.max(1),
+                        node.uncompressed_size,
+                    )
+                    .map_err(|err| err.to_string())?;
+                    ents.push(JournalEntryMeta {
+                        index: idx,
+                        name: node.name.clone(),
+                        header_offset: 0,
+                        data_offset: 0,
+                        compressed_size: archive_len,
+                        uncompressed_size: node.uncompressed_size,
+                        crc32: 0,
+                        sha256: None,
+                        compression_method: 8,
+                    });
+                }
+                let dr = DryRunReport {
+                    file_count: ents.len(),
+                    archive_bytes: archive_len,
+                    total_uncompressed,
+                    total_compressed: archive_len,
+                    unsafe_paths: Vec::new(),
+                    space_needed_safe: archive_len.saturating_add(total_uncompressed),
+                    space_needed_space_saver: total_uncompressed.max(archive_len),
+                    needs_extra_free_bytes: total_uncompressed.saturating_sub(archive_len),
+                    peak_bytes_space_saver: archive_len.max(total_uncompressed),
+                    peak_bytes_normal: archive_len.saturating_add(total_uncompressed),
+                    saves_bytes_vs_normal: archive_len.min(total_uncompressed),
+                    preflight_summary: format!(
+                        "{} file(s), {} uncompressed inside tar.gz stream.",
+                        ents.len(),
+                        engine::format_human_bytes(total_uncompressed)
+                    ),
+                };
+                (ents, Some(dr))
+            }
+            _ => (Vec::new(), None),
         };
 
-        let space_saver_probe = p
-            .parent()
-            .filter(|d| d.is_dir())
-            .and_then(|dir| probe_space_saver_support(dir).ok());
+        let p = PathBuf::from(archive_path);
+        let space_saver_probe = if !used_direct_fd {
+            p.parent()
+                .filter(|d| d.is_dir())
+                .and_then(|dir| probe_space_saver_support(dir).ok())
+        } else {
+            None
+        };
 
-        Ok(ArchiveOverview {
-            format,
-            capabilities,
-            entries,
-            nested_preview,
-            dry_run,
-            space_saver_probe,
-        })
+        Ok((
+            ArchiveOverview {
+                format,
+                capabilities,
+                entries,
+                nested_preview,
+                dry_run,
+                space_saver_probe,
+            },
+            spooled_copy,
+            used_direct_fd && !spooled_copy,
+        ))
+    }
+
+    #[tauri::command]
+    pub fn take_pending_intent() -> Option<IncomingIntent> {
+        pending_intent_slot().lock().ok().and_then(|mut g| g.take())
+    }
+
+    #[tauri::command]
+    pub fn inspect_archive(archive_path: String) -> Result<ArchiveOverview, String> {
+        inspect_archive_with_meta(&archive_path).map(|(overview, _, _)| overview)
     }
 
     #[derive(serde::Serialize)]
@@ -853,13 +1050,9 @@ mod commands {
         #[cfg(target_os = "android")]
         {
             if archive_path.starts_with("content://") {
-                let mode = if writable { "rw" } else { "r" };
-                let s = android_saf::open_saf_storage_from_uri(archive_path, mode)
+                let (s, _) = android_saf::open_content_storage(archive_path, writable)
                     .map_err(|e| e.to_string())?;
-                return Ok(Box::new(android_saf::GuardedStorage::new(
-                    s,
-                    global_job_control().clone(),
-                )));
+                return Ok(s);
             }
             let s = FileStorage::open(std::path::Path::new(archive_path)).map_err(|e| e.to_string())?;
             return Ok(Box::new(android_saf::GuardedStorage::new(
@@ -1008,6 +1201,7 @@ mod commands {
             emit_progress_global(&ev);
         };
 
+        let detected_fmt = detect_format(storage.as_ref()).map_err(|e| e.to_string())?;
         let run_res = if is_resume {
             resume_extract_zip(
                 storage.as_mut(),
@@ -1020,22 +1214,47 @@ mod commands {
                 Some(&mut emit_progress),
             )
         } else {
-            let opts = ExtractOptions {
-                mode: effective_mode,
-                policy: SafetyPolicy::default(),
-                enable_dedup,
-                emit_stage_events: true,
-                ..Default::default()
-            };
-            extract_zip_with_options(
-                storage.as_mut(),
-                output.as_mut(),
-                &mut journal,
-                &opts,
-                sel_set.as_ref(),
-                Some(&job_ctrl.stop_flag),
-                Some(&mut emit_progress),
-            )
+            match detected_fmt {
+                ArchiveFormat::Zip => {
+                    let opts = ExtractOptions {
+                        mode: effective_mode,
+                        policy: SafetyPolicy::default(),
+                        enable_dedup,
+                        emit_stage_events: true,
+                        ..Default::default()
+                    };
+                    extract_zip_with_options(
+                        storage.as_mut(),
+                        output.as_mut(),
+                        &mut journal,
+                        &opts,
+                        sel_set.as_ref(),
+                        Some(&job_ctrl.stop_flag),
+                        Some(&mut emit_progress),
+                    )
+                }
+                ArchiveFormat::Fold => extract_fold(
+                    storage.as_mut(),
+                    output.as_mut(),
+                    &mut journal,
+                    effective_mode,
+                    &SafetyPolicy::default(),
+                    None,
+                    Some(&job_ctrl.stop_flag),
+                    Some(&mut emit_progress),
+                ),
+                ArchiveFormat::TarGz => extract_tar_gz(
+                    storage.as_mut(),
+                    output.as_mut(),
+                    effective_mode,
+                    &SafetyPolicy::default(),
+                )
+                .map(|(summary, _)| summary),
+                other => Err(EngineError::InvalidArchive(format!(
+                    "Unsupported or unknown archive format ({:?}): magic bytes must match .zip, .fold, or .tar.gz.",
+                    other
+                ))),
+            }
         };
 
         job_ctrl.is_running.store(false, Ordering::SeqCst);
@@ -1431,6 +1650,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::inspect_archive,
             commands::inspect_dropped_paths,
+            commands::take_pending_intent,
             commands::probe_space_saver,
             commands::check_recovery,
             commands::check_startup_recovery,

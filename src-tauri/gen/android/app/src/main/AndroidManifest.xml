@@ -26,12 +26,55 @@
                 <!-- AndroidTV support -->
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
+
+            <!-- "Open with Fold" from Files apps & browsers' downloads -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/gzip" />
+                <data android:mimeType="application/x-gzip" />
+                <data android:mimeType="application/x-compressed-tar" />
+                <data android:mimeType="application/x-gtar" />
+                <data android:mimeType="application/x-tar" />
+                <data android:mimeType="application/x-fold" />
+                <data android:mimeType="application/vnd.fold.archive" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+
+            <!-- Share / "Send to Fold" -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/gzip" />
+                <data android:mimeType="application/x-gzip" />
+                <data android:mimeType="application/x-compressed-tar" />
+                <data android:mimeType="application/x-gtar" />
+                <data android:mimeType="application/x-tar" />
+                <data android:mimeType="application/x-fold" />
+                <data android:mimeType="application/vnd.fold.archive" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
         </activity>
 
         <service
             android:name=".FoldForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Isolated process boundary reserved for future untrusted C/C++ parsers (7z/rar/cab/wim). -->
+        <service
+            android:name=".IsolatedParserService"
+            android:exported="false"
+            android:isolatedProcess="true" />
 
         <provider
           android:name="androidx.core.content.FileProvider"

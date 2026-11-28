@@ -13,6 +13,8 @@ object FoldJni {
     external fun nativeRunExtractJob(archivePath: String, destDir: String, modeStr: String): String
     external fun nativeResumeActiveJob(): String
     external fun nativeReadStartupRecovery(): String
+    external fun nativeNotifyIncomingIntent(uri: String, displayName: String)
+    external fun nativeInspectIncomingUri(uri: String): String
 
     external fun nativeFdTruncateAndVerify(fd: Int, payload: ByteArray, truncateLen: Long): Boolean
     external fun nativeProbeFd(fd: Int, probeBytes: Long): String
