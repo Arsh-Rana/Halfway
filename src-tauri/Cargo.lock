@@ -933,7 +933,7 @@ dependencies = [
 
 [[package]]
 name = "fold-tauri"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "fold-engine",
  "fold-storage",
