@@ -1,0 +1,17 @@
+name: Feature Request
+description: Suggest a new format handler, safety enhancement, or UI improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: safety
+    attributes:
+      label: Safety / Space-Saver Considerations
+      description: How should this behave under crash recovery or Space-saver mode?

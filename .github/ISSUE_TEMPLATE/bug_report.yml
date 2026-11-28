@@ -1,0 +1,34 @@
+name: Bug Report
+description: Report a bug, crash-recovery failure, or archive compatibility issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug.
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Operation Mode
+      options:
+        - Safe
+        - Space-saver
+        - Move-on-finish
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform & OS
+      placeholder: e.g., Windows 11 x64 / Android 14 (Pixel 7)
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Commands or steps, archive format, and whether a `.fold-journal` was present.
