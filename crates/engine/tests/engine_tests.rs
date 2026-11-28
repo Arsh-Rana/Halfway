@@ -1496,3 +1496,70 @@ fn test_finalize_partial_extract_keeps_done_and_rewrites_valid_zip() {
         engine::RecoveryState::Finished
     );
 }
+
+#[test]
+fn test_finalize_partial_compress_keeps_packed_and_validates_zip() {
+    let f1 = b"Tiny".to_vec(); // stored (< compressed)
+    let f2 = vec![b'Z'; 4096]; // deflate
+    let mut baseline = FakeWorld::new(Vec::new(), None);
+    baseline.source_manager.add_source("a_tiny.txt", f1.clone());
+    baseline.source_manager.add_source("b_big.bin", f2.clone());
+    baseline.source_manager.add_source("c_tail.bin", f2.clone());
+    compress_zip(
+        &mut baseline.storage,
+        &mut baseline.source_manager,
+        &mut baseline.journal,
+        OperationMode::SpaceSaver,
+        DeletePolicy::PermanentDelete,
+        6,
+        None,
+        None,
+    )
+    .unwrap();
+    let mid = (baseline.controller.total_ops() * 3) / 4;
+
+    let mut crashed = FakeWorld::new(Vec::new(), Some(mid));
+    crashed.source_manager.add_source("a_tiny.txt", f1.clone());
+    crashed.source_manager.add_source("b_big.bin", f2.clone());
+    crashed.source_manager.add_source("c_tail.bin", f2.clone());
+    let _ = compress_zip(
+        &mut crashed.storage,
+        &mut crashed.source_manager,
+        &mut crashed.journal,
+        OperationMode::SpaceSaver,
+        DeletePolicy::PermanentDelete,
+        6,
+        None,
+        None,
+    );
+
+    let mut recovered = crashed.resume_after_crash(None);
+    let kept =
+        engine::finalize_partial_compress(&mut recovered.storage, &mut recovered.journal).unwrap();
+    assert!(kept >= 2);
+    assert_eq!(
+        engine::inspect_recovery_state(&recovered.journal).unwrap(),
+        engine::RecoveryState::Finished
+    );
+
+    // Verify the finalized partial ZIP parses and extracts both Stored & Deflate entries cleanly
+    let ents = parse_central_directory(&recovered.storage).unwrap();
+    assert_eq!(ents.len(), kept);
+    let mut check_out = storage::FakeOutput::new(storage::CrashController::new(None));
+    let mut check_journal = storage::FakeJournal::new(storage::CrashController::new(None));
+    let sum = extract_zip(
+        &mut recovered.storage,
+        &mut check_out,
+        &mut check_journal,
+        OperationMode::Safe,
+        &SafetyPolicy::default(),
+        None,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(sum.extracted_count, kept);
+    assert_eq!(check_out.read_file(Path::new("a_tiny.txt")).unwrap(), f1);
+    assert_eq!(check_out.read_file(Path::new("b_big.bin")).unwrap(), f2);
+}

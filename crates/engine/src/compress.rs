@@ -492,11 +492,18 @@ pub fn finalize_partial_compress(
                 ..
             } => {
                 let data_off = resolve_local_data_offset(storage, archive_offset)?;
+                let mut method_buf = [0u8; 2];
+                let compression_method =
+                    if storage.read_at(&mut method_buf, archive_offset + 8)? == 2 {
+                        u16::from_le_bytes(method_buf)
+                    } else {
+                        METHOD_DEFLATE
+                    };
                 let end_off = data_off.saturating_add(compressed_size);
                 cd_offset = cd_offset.max(end_off);
                 packed_records.push(ZipEntryBuildInfo {
                     name: rel_path,
-                    compression_method: METHOD_DEFLATE,
+                    compression_method,
                     crc32,
                     compressed_size,
                     uncompressed_size: *source_sizes.get(&file_index).unwrap_or(&compressed_size),
