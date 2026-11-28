@@ -7,6 +7,7 @@ import {
   Archive,
   FolderOutput,
   Moon,
+  Pause,
   Play,
   Sun,
   X,
@@ -63,6 +64,7 @@ export default function App() {
 
   useEffect(() => {
     let unlistenProgress: (() => void) | null = null;
+    let unlistenJobState: (() => void) | null = null;
     let unlistenDragDrop: (() => void) | null = null;
 
     try {
@@ -71,6 +73,30 @@ export default function App() {
       })
         .then((fn) => {
           unlistenProgress = fn;
+        })
+        .catch(() => {});
+
+      listen<{ state: string; reason?: string | null }>("fold://job-state", (event) => {
+        const { state, reason } = event.payload;
+        if (state === "running") {
+          store.setIsRunning(true);
+        } else {
+          store.setIsRunning(false);
+          if (state === "paused") {
+            if (reason) store.setStatusMessage(reason);
+            invoke<StartupRecoveryInfo | null>("check_startup_recovery")
+              .then((info) => {
+                if (info) store.setStartupRecovery(info);
+              })
+              .catch(() => {});
+          } else if (state === "finished") {
+            store.setStartupRecovery(null);
+            store.setRecoveryReport(null);
+          }
+        }
+      })
+        .then((fn) => {
+          unlistenJobState = fn;
         })
         .catch(() => {});
     } catch {
@@ -113,6 +139,7 @@ export default function App() {
 
     return () => {
       unlistenProgress?.();
+      unlistenJobState?.();
       unlistenDragDrop?.();
     };
   }, []);
@@ -256,6 +283,10 @@ export default function App() {
     } finally {
       store.setIsRunning(false);
     }
+  }
+
+  async function handlePause() {
+    await invoke("pause_current_job");
   }
 
   async function handleCancel() {
@@ -658,13 +689,21 @@ export default function App() {
             />
           )}
           {store.isRunning && (
-            <Button
-              variant="destructive"
-              onClick={handleCancel}
-              icon={<X size={16} strokeWidth={1.5} />}
-            >
-              Cancel
-            </Button>
+            <>
+              <Button
+                onClick={() => void handlePause()}
+                icon={<Pause size={16} strokeWidth={1.5} />}
+              >
+                Pause
+              </Button>
+              <Button
+                variant="destructive"
+                onClick={handleCancel}
+                icon={<X size={16} strokeWidth={1.5} />}
+              >
+                Cancel
+              </Button>
+            </>
           )}
         </div>
       </Card>
