@@ -5,6 +5,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -422,5 +424,107 @@ class FoldStorageInstrumentedTest {
         assertEquals("second payload surviving revoke", File(rootDir, "two.txt").readText())
         assertEquals("third payload surviving revoke", File(rootDir, "three.txt").readText())
         assertEquals("null", FoldJni.nativeReadStartupRecovery())
+    }
+
+    private fun buildMinimalTarGz(entryName: String, payload: ByteArray): ByteArray {
+        val tarOut = ByteArrayOutputStream()
+        val header = ByteArray(512)
+        val nameBytes = entryName.toByteArray(Charsets.UTF_8)
+        System.arraycopy(nameBytes, 0, header, 0, nameBytes.size)
+        // mode, uid, gid
+        System.arraycopy("0000644\u0000".toByteArray(), 0, header, 100, 8)
+        System.arraycopy("0000000\u0000".toByteArray(), 0, header, 108, 8)
+        System.arraycopy("0000000\u0000".toByteArray(), 0, header, 116, 8)
+        // size in octal (11 digits + NUL)
+        val sizeOct = String.format("%011o\u0000", payload.size).toByteArray()
+        System.arraycopy(sizeOct, 0, header, 124, 12)
+        // mtime
+        System.arraycopy("00000000000\u0000".toByteArray(), 0, header, 136, 12)
+        // checksum placeholder spaces
+        for (i in 148 until 156) header[i] = ' '.code.toByte()
+        header[156] = '0'.code.toByte() // regular file
+        val cksum = header.sumOf { it.toInt() and 0xFF }
+        val cksumBytes = String.format("%06o\u0000 ", cksum).toByteArray()
+        System.arraycopy(cksumBytes, 0, header, 148, 8)
+        tarOut.write(header)
+        tarOut.write(payload)
+        val pad = (512 - (payload.size % 512)) % 512
+        if (pad > 0) tarOut.write(ByteArray(pad))
+        tarOut.write(ByteArray(1024)) // EOF blocks
+
+        val gzOut = ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(gzOut).use { it.write(tarOut.toByteArray()) }
+        return gzOut.toByteArray()
+    }
+
+    @Test
+    fun testIncomingContentUriMagicBytesIgnoreExtensionAndDirectFd() {
+        val rootDir = MockSafDocumentsProvider.rootBaseDir(context, MockSafDocumentsProvider.ROOT_RENAME_OK)
+        rootDir.mkdirs()
+
+        // 1. Real ZIP disguised with .jpg extension -> must detect "Zip" via magic bytes and use direct fd
+        val zipBytes = buildMinimalStoredZip(listOf("hello.txt" to "magic byte zip!".toByteArray()))
+        File(rootDir, "spoofed.jpg").writeBytes(zipBytes)
+        val zipDocUri = DocumentsContract.buildDocumentUri(
+            MockSafDocumentsProvider.AUTHORITY,
+            "${MockSafDocumentsProvider.ROOT_RENAME_OK}/spoofed.jpg",
+        )
+        val zipRes = JSONObject(FoldJni.nativeInspectIncomingUri(zipDocUri.toString()))
+        assertFalse("Unexpected zip inspect error: $zipRes", zipRes.has("error"))
+        assertEquals("Zip", zipRes.getString("format"))
+        assertTrue("Expected direct fd without copy", zipRes.getBoolean("used_direct_fd"))
+        assertFalse("Must not copy seekable content:// fd", zipRes.getBoolean("spooled_copy"))
+        assertEquals(1, zipRes.getInt("entries_count"))
+
+        // 2. Real .tar.gz disguised with .dat extension -> must detect "TarGz" via magic bytes directly on fd
+        val tarGzBytes = buildMinimalTarGz("note.txt", "magic byte targz!".toByteArray())
+        File(rootDir, "payload.dat").writeBytes(tarGzBytes)
+        val tarDocUri = DocumentsContract.buildDocumentUri(
+            MockSafDocumentsProvider.AUTHORITY,
+            "${MockSafDocumentsProvider.ROOT_RENAME_OK}/payload.dat",
+        )
+        val tarRes = JSONObject(FoldJni.nativeInspectIncomingUri(tarDocUri.toString()))
+        assertFalse("Unexpected tar.gz inspect error: $tarRes", tarRes.has("error"))
+        assertEquals("TarGz", tarRes.getString("format"))
+        assertTrue(tarRes.getBoolean("used_direct_fd"))
+        assertFalse(tarRes.getBoolean("spooled_copy"))
+        assertEquals(1, tarRes.getInt("entries_count"))
+    }
+
+    @Test
+    fun testRejectUnknownAndHostileArchivesViaContentUriAndIsolatedService() {
+        val rootDir = MockSafDocumentsProvider.rootBaseDir(context, MockSafDocumentsProvider.ROOT_RENAME_OK)
+        rootDir.mkdirs()
+
+        // 1. Unknown binary (PNG header) named .zip -> must reject clearly, never trust extension
+        val fakeZipBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4)
+        File(rootDir, "not_actually_a_zip.zip").writeBytes(fakeZipBytes)
+        val fakeUri = DocumentsContract.buildDocumentUri(
+            MockSafDocumentsProvider.AUTHORITY,
+            "${MockSafDocumentsProvider.ROOT_RENAME_OK}/not_actually_a_zip.zip",
+        )
+        val fakeRes = JSONObject(FoldJni.nativeInspectIncomingUri(fakeUri.toString()))
+        assertTrue("Unknown format must be rejected: $fakeRes", fakeRes.has("error"))
+        assertTrue(fakeRes.getString("error").contains("Unsupported or unknown"))
+
+        // 2. Hostile zip-slip path traversal (`../../evil.txt`) inside valid ZIP -> rejected
+        val hostileZip = buildMinimalStoredZip(listOf("../../evil.txt" to "pwn".toByteArray()))
+        File(rootDir, "hostile_traversal.zip").writeBytes(hostileZip)
+        val hostileUri = DocumentsContract.buildDocumentUri(
+            MockSafDocumentsProvider.AUTHORITY,
+            "${MockSafDocumentsProvider.ROOT_RENAME_OK}/hostile_traversal.zip",
+        )
+        val hostileRes = JSONObject(FoldJni.nativeInspectIncomingUri(hostileUri.toString()))
+        assertTrue("Zip-slip archive must be rejected: $hostileRes", hostileRes.has("error"))
+
+        // 3. IsolatedParserService must be registered with android:isolatedProcess="true"
+        val svcInfo = context.packageManager.getServiceInfo(
+            ComponentName(context, IsolatedParserService::class.java),
+            PackageManager.GET_META_DATA,
+        )
+        assertTrue(
+            "IsolatedParserService must declare FLAG_ISOLATED_PROCESS",
+            (svcInfo.flags and ServiceInfo.FLAG_ISOLATED_PROCESS) != 0
+        )
     }
 }
