@@ -1,26 +1,325 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use engine::{
     advise_operation_mode, compress_zip, describe_recovery_state, detect_format, dry_run_extract,
     enforce_probe_for_mode, extract_zip_with_options, finalize_partial_compress,
     finalize_partial_extract, parse_central_directory, preview_archive_nested, resume_compress_zip,
-    resume_extract_zip, ArchiveFormat, CompressSummary, DeletePolicy, DryRunReport, ExtractOptions,
-    ExtractSummary, FormatCapabilities, OperationMode, PreviewNode, ProgressEvent, RecoveryReport,
-    RecoveryState, SafetyPolicy, StorageAdvice,
+    resume_extract_zip, ArchiveFormat, CompressSummary, DeletePolicy, DryRunReport, EngineError,
+    ExtractOptions, ExtractSummary, FormatCapabilities, OperationMode, PreviewNode, ProgressEvent,
+    RecoveryReport, RecoveryState, SafetyPolicy, StorageAdvice,
 };
 use storage::{
-    probe_space_saver_support, DirOutput, FileJournal, FileSourceManager, FileStorage, Journal,
-    JournalEntryMeta, JournalRecord, SpaceSaverProbeResult,
+    is_permission_or_media_lost, probe_space_saver_support, DirOutput, FileJournal,
+    FileSourceManager, FileStorage, Journal, JournalEntryMeta, JournalRecord, Output,
+    SpaceSaverProbeResult, Storage,
 };
-
-pub struct CancelState(pub Arc<AtomicBool>);
 
 #[cfg(target_os = "android")]
 mod android_saf;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StopKind {
+    None,
+    Paused(Option<String>),
+    Cancelled,
+}
+
+pub struct JobControl {
+    pub stop_flag: Arc<AtomicBool>,
+    pub(crate) stop_kind: Mutex<StopKind>,
+    pub is_running: AtomicBool,
+    pub job_mutex: Mutex<()>,
+}
+
+impl JobControl {
+    fn new() -> Self {
+        Self {
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            stop_kind: Mutex::new(StopKind::None),
+            is_running: AtomicBool::new(false),
+            job_mutex: Mutex::new(()),
+        }
+    }
+
+    pub(crate) fn reset_for_start(&self) {
+        if let Ok(mut kind) = self.stop_kind.lock() {
+            *kind = StopKind::None;
+        }
+        self.stop_flag.store(false, Ordering::SeqCst);
+        self.is_running.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn request_pause(&self, reason: Option<String>) {
+        if let Ok(mut kind) = self.stop_kind.lock() {
+            if !matches!(*kind, StopKind::Cancelled) {
+                *kind = StopKind::Paused(reason);
+            }
+        }
+        self.stop_flag.store(true, Ordering::SeqCst);
+        #[cfg(target_os = "android")]
+        android_saf::set_wake_lock_active(false);
+    }
+
+    pub(crate) fn request_cancel(&self) {
+        if let Ok(mut kind) = self.stop_kind.lock() {
+            *kind = StopKind::Cancelled;
+        }
+        self.stop_flag.store(true, Ordering::SeqCst);
+        #[cfg(target_os = "android")]
+        android_saf::set_wake_lock_active(false);
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn is_pause_requested(&self) -> bool {
+        self.stop_kind
+            .lock()
+            .map(|k| matches!(*k, StopKind::Paused(_)))
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn current_stop_kind(&self) -> StopKind {
+        self.stop_kind
+            .lock()
+            .map(|k| k.clone())
+            .unwrap_or(StopKind::None)
+    }
+}
+
+pub struct CancelState(pub Arc<JobControl>);
+
+static GLOBAL_JOB_CONTROL: OnceLock<Arc<JobControl>> = OnceLock::new();
+static GLOBAL_APP_HANDLE: OnceLock<Mutex<Option<AppHandle>>> = OnceLock::new();
+
+pub(crate) fn global_job_control() -> &'static Arc<JobControl> {
+    GLOBAL_JOB_CONTROL.get_or_init(|| Arc::new(JobControl::new()))
+}
+
+fn app_handle_slot() -> &'static Mutex<Option<AppHandle>> {
+    GLOBAL_APP_HANDLE.get_or_init(|| Mutex::new(None))
+}
+
+fn current_app_handle() -> Option<AppHandle> {
+    app_handle_slot().lock().ok().and_then(|g| g.clone())
+}
+
+fn emit_progress_global(ev: &ProgressEvent) {
+    if let Some(app) = current_app_handle() {
+        let _ = app.emit("fold://progress", ev);
+    }
+    #[cfg(target_os = "android")]
+    android_saf::notify_progress(ev.done, ev.total, ev.bytes_freed);
+}
+
+#[derive(serde::Serialize, Clone)]
+struct JobStateEvent<'a> {
+    state: &'a str,
+    reason: Option<&'a str>,
+}
+
+fn emit_job_state_global(state: &str, reason: Option<&str>) {
+    if let Some(app) = current_app_handle() {
+        let _ = app.emit("fold://job-state", JobStateEvent { state, reason });
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct ActiveJobPointer {
+    archive_path: String,
+    target_dir: String,
+    #[serde(default)]
+    journal_path: Option<String>,
+    direction: String,
+    #[serde(default)]
+    mode: OperationMode,
+    #[serde(default)]
+    paused: bool,
+    #[serde(default)]
+    pause_reason: Option<String>,
+}
+
+#[cfg(target_os = "android")]
+fn fnv1a_64_hex(input: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in input.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{:016x}", hash)
+}
+
+fn resolve_active_job_pointer_path(app: Option<&AppHandle>) -> Option<PathBuf> {
+    #[cfg(target_os = "android")]
+    if let Some(files_dir) = android_saf::app_files_dir() {
+        return Some(files_dir.join("active-job.json"));
+    }
+
+    app.and_then(|a| a.path().app_local_data_dir().ok())
+        .map(|d| d.join("active-job.json"))
+}
+
+fn resolve_journal_path(archive_path: &str) -> PathBuf {
+    #[cfg(target_os = "android")]
+    if let Some(files_dir) = android_saf::app_files_dir() {
+        let jdir = files_dir.join("journals");
+        let _ = std::fs::create_dir_all(&jdir);
+        let raw_name = archive_path
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("archive");
+        let safe_stem: String = raw_name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        return jdir.join(format!("{}-{}.fold-journal", safe_stem, fnv1a_64_hex(archive_path)));
+    }
+
+    PathBuf::from(archive_path).with_extension("fold-journal")
+}
+
+fn save_active_job_pointer(app: Option<&AppHandle>, ptr: &ActiveJobPointer) {
+    if let Some(path) = resolve_active_job_pointer_path(app) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_vec(ptr) {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, &json).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            } else {
+                let _ = std::fs::write(&path, &json);
+            }
+        }
+    }
+}
+
+fn load_active_job_pointer(app: Option<&AppHandle>) -> Option<ActiveJobPointer> {
+    let path = resolve_active_job_pointer_path(app)?;
+    let data = std::fs::read(&path).ok()?;
+    serde_json::from_slice(&data).ok()
+}
+
+fn clear_active_job(app: Option<&AppHandle>) {
+    if let Some(path) = resolve_active_job_pointer_path(app) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn display_archive_name(archive_path: &str) -> String {
+    let decoded = archive_path.rsplit(['/', '\\']).next().unwrap_or(archive_path);
+    if decoded.is_empty() {
+        "Archive".to_string()
+    } else {
+        decoded.to_string()
+    }
+}
+
+fn is_engine_media_or_perm_error(err: &EngineError) -> bool {
+    match err {
+        EngineError::Storage(s_err) => is_permission_or_media_lost(s_err),
+        EngineError::Io(io_err) => is_permission_or_media_lost(&storage::StorageError::Io(
+            std::io::Error::new(io_err.kind(), io_err.to_string()),
+        )),
+        _ => false,
+    }
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn pause_job_internal(reason: Option<String>) {
+    global_job_control().request_pause(reason);
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn cancel_job_internal() {
+    global_job_control().request_cancel();
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn read_startup_recovery_json() -> String {
+    let app = current_app_handle();
+    match commands::check_startup_recovery_inner(app.as_ref()) {
+        Ok(Some(info)) => serde_json::to_string(&info)
+            .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }).to_string()),
+        Ok(None) => "null".to_string(),
+        Err(e) => serde_json::json!({ "error": e }).to_string(),
+    }
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn run_extract_blocking_jni(
+    archive_path: String,
+    dest_dir: String,
+    mode_str: &str,
+) -> String {
+    let mode = match mode_str {
+        "SpaceSaver" => OperationMode::SpaceSaver,
+        "MoveOnFinish" => OperationMode::MoveOnFinish,
+        _ => OperationMode::Safe,
+    };
+    let app = current_app_handle();
+    match commands::run_extract_common(
+        app.as_ref(),
+        global_job_control().clone(),
+        archive_path,
+        dest_dir,
+        mode,
+        None,
+        false,
+        None,
+        false,
+    ) {
+        Ok(summary) => serde_json::to_string(&summary)
+            .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }).to_string()),
+        Err(e) => serde_json::json!({ "error": e }).to_string(),
+    }
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn resume_active_job_blocking() -> String {
+    let app = current_app_handle();
+    let Some(ptr) = load_active_job_pointer(app.as_ref()) else {
+        #[cfg(target_os = "android")]
+        android_saf::notify_finished(false);
+        return serde_json::json!({ "error": "No interrupted job to resume" }).to_string();
+    };
+
+    if ptr.direction == "compress" {
+        match commands::resume_compress_blocking(
+            app.as_ref(),
+            global_job_control().clone(),
+            ptr.target_dir,
+            ptr.archive_path,
+            ptr.mode,
+            ptr.journal_path.map(PathBuf::from),
+        ) {
+            Ok(summary) => serde_json::to_string(&summary)
+                .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }).to_string()),
+            Err(e) => serde_json::json!({ "error": e }).to_string(),
+        }
+    } else {
+        match commands::resume_extract_blocking(
+            app.as_ref(),
+            global_job_control().clone(),
+            ptr.archive_path,
+            ptr.target_dir,
+            ptr.mode,
+            ptr.journal_path.map(PathBuf::from),
+        ) {
+            Ok(summary) => serde_json::to_string(&summary)
+                .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }).to_string()),
+            Err(e) => serde_json::json!({ "error": e }).to_string(),
+        }
+    }
+}
 
 mod commands {
     use super::*;
@@ -310,6 +609,11 @@ mod commands {
 
     #[tauri::command]
     pub fn probe_space_saver(target_path: String) -> Result<SpaceSaverProbeResult, String> {
+        #[cfg(target_os = "android")]
+        if target_path.starts_with("content://") {
+            return android_saf::probe_saf_tree_uri(&target_path).map_err(|e| e.to_string());
+        }
+
         let p = PathBuf::from(&target_path);
         let probe_dir = if p.is_dir() {
             p.as_path()
@@ -362,51 +666,20 @@ mod commands {
         pub bytes_freed: u64,
         pub last_record_epoch_ms: Option<u64>,
         pub last_record_seq: Option<u64>,
+        pub pause_reason: Option<String>,
         pub report: RecoveryReport,
-    }
-
-    #[derive(serde::Serialize, serde::Deserialize)]
-    struct ActiveJobPointer {
-        archive_path: String,
-        target_dir: String,
-        direction: String,
-    }
-
-    fn active_job_pointer_path(app: &AppHandle) -> Option<PathBuf> {
-        app.path()
-            .app_local_data_dir()
-            .ok()
-            .map(|d| d.join("active-job.json"))
-    }
-
-    fn save_active_job(app: &AppHandle, archive_path: &str, target_dir: &str, direction: &str) {
-        if let Some(path) = active_job_pointer_path(app) {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let ptr = ActiveJobPointer {
-                archive_path: archive_path.to_string(),
-                target_dir: target_dir.to_string(),
-                direction: direction.to_string(),
-            };
-            if let Ok(json) = serde_json::to_vec(&ptr) {
-                let _ = std::fs::write(path, json);
-            }
-        }
-    }
-
-    fn clear_active_job(app: &AppHandle) {
-        if let Some(path) = active_job_pointer_path(app) {
-            let _ = std::fs::remove_file(path);
-        }
     }
 
     fn build_startup_recovery(
         archive_path: &str,
         target_dir: &str,
+        explicit_journal_path: Option<&str>,
+        pause_reason: Option<String>,
     ) -> Result<Option<StartupRecoveryInfo>, String> {
         let p = PathBuf::from(archive_path);
-        let journal_path = p.with_extension("fold-journal");
+        let journal_path = explicit_journal_path
+            .map(PathBuf::from)
+            .unwrap_or_else(|| resolve_journal_path(archive_path));
         if !journal_path.exists() {
             return Ok(None);
         }
@@ -423,23 +696,32 @@ mod commands {
         };
 
         let mut original_archive_len = 0u64;
+        let mut lowest_truncated_to = u64::MAX;
         if let Ok(records) = journal.read_records() {
             for r in records {
-                if let JournalRecord::ExtractHeader {
-                    original_archive_len: orig,
-                    ..
-                } = r
-                {
-                    original_archive_len = orig;
-                    break;
+                match r {
+                    JournalRecord::ExtractHeader {
+                        original_archive_len: orig,
+                        ..
+                    } => {
+                        original_archive_len = orig;
+                    }
+                    JournalRecord::ExtractDone { truncated_to, .. } => {
+                        lowest_truncated_to = lowest_truncated_to.min(truncated_to);
+                    }
+                    _ => {}
                 }
             }
         }
 
         let bytes_freed = if direction == "extract" {
-            let cur_len = std::fs::metadata(&p)
-                .map(|m| m.len())
-                .unwrap_or(original_archive_len);
+            let cur_len = if let Ok(meta) = std::fs::metadata(&p) {
+                meta.len()
+            } else if lowest_truncated_to < u64::MAX {
+                lowest_truncated_to
+            } else {
+                original_archive_len
+            };
             original_archive_len.saturating_sub(cur_len)
         } else {
             report.bytes_preserved
@@ -451,10 +733,7 @@ mod commands {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as u64);
 
-        let archive_name = p
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| archive_path.to_string());
+        let archive_name = display_archive_name(archive_path);
 
         Ok(Some(StartupRecoveryInfo {
             archive_path: archive_path.to_string(),
@@ -467,34 +746,32 @@ mod commands {
             bytes_freed,
             last_record_epoch_ms,
             last_record_seq: journal.last_synced_record(),
+            pause_reason,
             report,
         }))
     }
 
-    #[tauri::command]
-    pub fn check_startup_recovery(app: AppHandle) -> Result<Option<StartupRecoveryInfo>, String> {
-        let Some(ptr_path) = active_job_pointer_path(&app) else {
+    pub(crate) fn check_startup_recovery_inner(
+        app: Option<&AppHandle>,
+    ) -> Result<Option<StartupRecoveryInfo>, String> {
+        let Some(ptr) = load_active_job_pointer(app) else {
             return Ok(None);
         };
-        if !ptr_path.exists() {
-            return Ok(None);
-        }
-        let data = match std::fs::read(&ptr_path) {
-            Ok(d) => d,
-            Err(_) => return Ok(None),
-        };
-        let ptr: ActiveJobPointer = match serde_json::from_slice(&data) {
-            Ok(p) => p,
-            Err(_) => {
-                clear_active_job(&app);
-                return Ok(None);
-            }
-        };
-        let res = build_startup_recovery(&ptr.archive_path, &ptr.target_dir)?;
+        let res = build_startup_recovery(
+            &ptr.archive_path,
+            &ptr.target_dir,
+            ptr.journal_path.as_deref(),
+            ptr.pause_reason,
+        )?;
         if res.is_none() {
-            clear_active_job(&app);
+            clear_active_job(app);
         }
         Ok(res)
+    }
+
+    #[tauri::command]
+    pub fn check_startup_recovery(app: AppHandle) -> Result<Option<StartupRecoveryInfo>, String> {
+        check_startup_recovery_inner(Some(&app))
     }
 
     #[tauri::command]
@@ -502,35 +779,43 @@ mod commands {
         archive_path: String,
         target_dir: String,
     ) -> Result<Option<StartupRecoveryInfo>, String> {
-        build_startup_recovery(&archive_path, &target_dir)
+        build_startup_recovery(&archive_path, &target_dir, None, None)
     }
 
     #[tauri::command]
     pub fn stop_and_keep_done(app: AppHandle, archive_path: String) -> Result<usize, String> {
-        let p = PathBuf::from(&archive_path);
-        let journal_path = p.with_extension("fold-journal");
+        let ptr = load_active_job_pointer(Some(&app));
+        let journal_path = ptr
+            .as_ref()
+            .and_then(|p| p.journal_path.as_ref().map(PathBuf::from))
+            .unwrap_or_else(|| resolve_journal_path(&archive_path));
+
         if !journal_path.exists() {
-            clear_active_job(&app);
+            clear_active_job(Some(&app));
+            #[cfg(target_os = "android")]
+            android_saf::notify_finished(true);
             return Ok(0);
         }
 
         let mut journal = FileJournal::open_or_create(&journal_path).map_err(|e| e.to_string())?;
         let report = describe_recovery_state(&journal).map_err(|e| e.to_string())?;
-        let mut storage = FileStorage::open(&p).map_err(|e| e.to_string())?;
 
+        let mut storage_box = open_extract_storage(&archive_path, true)?;
         let kept = if report.direction == "compress" {
-            finalize_partial_compress(&mut storage, &mut journal).map_err(|e| e.to_string())?
+            finalize_partial_compress(storage_box.as_mut(), &mut journal).map_err(|e| e.to_string())?
         } else {
-            finalize_partial_extract(&mut storage, &mut journal).map_err(|e| e.to_string())?
+            finalize_partial_extract(storage_box.as_mut(), &mut journal).map_err(|e| e.to_string())?
         };
 
-        clear_active_job(&app);
+        clear_active_job(Some(&app));
+        #[cfg(target_os = "android")]
+        android_saf::notify_finished(true);
         Ok(kept)
     }
 
     #[tauri::command]
     pub fn check_recovery(archive_path: String) -> Result<RecoveryReport, String> {
-        let journal_path = PathBuf::from(&archive_path).with_extension("fold-journal");
+        let journal_path = resolve_journal_path(&archive_path);
         if !journal_path.exists() {
             return Ok(RecoveryReport {
                 state: RecoveryState::Fresh,
@@ -555,95 +840,344 @@ mod commands {
     }
 
     #[tauri::command]
-    pub fn cancel_current_job(cancel_state: State<CancelState>) {
-        cancel_state
-            .0
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+    pub fn pause_current_job(cancel_state: State<CancelState>) {
+        cancel_state.0.request_pause(Some("Paused by user".into()));
     }
 
     #[tauri::command]
-    pub fn run_extract(
-        app: AppHandle,
-        cancel_state: State<CancelState>,
+    pub fn cancel_current_job(cancel_state: State<CancelState>) {
+        cancel_state.0.request_cancel();
+    }
+
+    fn open_extract_storage(archive_path: &str, writable: bool) -> Result<Box<dyn Storage>, String> {
+        #[cfg(target_os = "android")]
+        {
+            if archive_path.starts_with("content://") {
+                let mode = if writable { "rw" } else { "r" };
+                let s = android_saf::open_saf_storage_from_uri(archive_path, mode)
+                    .map_err(|e| e.to_string())?;
+                return Ok(Box::new(android_saf::GuardedStorage::new(
+                    s,
+                    global_job_control().clone(),
+                )));
+            }
+            let s = FileStorage::open(std::path::Path::new(archive_path)).map_err(|e| e.to_string())?;
+            return Ok(Box::new(android_saf::GuardedStorage::new(
+                s,
+                global_job_control().clone(),
+            )));
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = writable;
+            let s = FileStorage::open(std::path::Path::new(archive_path)).map_err(|e| e.to_string())?;
+            Ok(Box::new(s))
+        }
+    }
+
+    fn open_extract_output(dest_dir: &str, archive_path: &str) -> Result<Box<dyn Output>, String> {
+        #[cfg(target_os = "android")]
+        {
+            if dest_dir.starts_with("content://") {
+                let o = android_saf::open_saf_output_from_uri(dest_dir).map_err(|e| e.to_string())?;
+                return Ok(Box::new(android_saf::GuardedOutput::new(
+                    o,
+                    global_job_control().clone(),
+                )));
+            }
+            let _ = archive_path;
+            let o = DirOutput::new(PathBuf::from(dest_dir));
+            return Ok(Box::new(android_saf::GuardedOutput::new(
+                o,
+                global_job_control().clone(),
+            )));
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let o = DirOutput::with_motw_source(
+                PathBuf::from(dest_dir),
+                std::path::Path::new(archive_path),
+            );
+            Ok(Box::new(o))
+        }
+    }
+
+    fn determine_effective_extract_mode(
+        mode: OperationMode,
+        archive_path: &str,
+        dest_dir: &str,
+    ) -> Result<OperationMode, String> {
+        if mode != OperationMode::SpaceSaver {
+            return Ok(mode);
+        }
+        #[cfg(target_os = "android")]
+        if dest_dir.starts_with("content://") {
+            let probe =
+                android_saf::probe_saf_tree_uri(dest_dir).map_err(|e| e.to_string())?;
+            return Ok(enforce_probe_for_mode(mode, &probe).0);
+        }
+
+        let p = PathBuf::from(archive_path);
+        let probe_dir = p
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty() && d.is_dir())
+            .unwrap_or_else(|| std::path::Path::new(dest_dir));
+        let probe = probe_space_saver_support(probe_dir).map_err(|e| e.to_string())?;
+        Ok(enforce_probe_for_mode(mode, &probe).0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_extract_common(
+        app: Option<&AppHandle>,
+        job_ctrl: Arc<JobControl>,
         archive_path: String,
         dest_dir: String,
-        mode: OperationMode,
+        requested_mode: OperationMode,
         selected_indices: Option<Vec<usize>>,
         enable_dedup: bool,
+        explicit_journal: Option<PathBuf>,
+        is_resume: bool,
     ) -> Result<ExtractSummary, String> {
-        cancel_state
-            .0
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-        let p = PathBuf::from(&archive_path);
-        let effective_mode = if mode == OperationMode::SpaceSaver {
-            let probe_dir = p
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new(&dest_dir));
-            let probe = probe_space_saver_support(probe_dir).map_err(|e| e.to_string())?;
-            enforce_probe_for_mode(mode, &probe).0
-        } else {
-            mode
-        };
-        let journal_path = p.with_extension("fold-journal");
+        let _guard = job_ctrl
+            .job_mutex
+            .lock()
+            .map_err(|_| "Job lock poisoned".to_string())?;
+        job_ctrl.reset_for_start();
 
-        let mut storage = FileStorage::open(&p).map_err(|e| e.to_string())?;
-        let mut output = DirOutput::with_motw_source(PathBuf::from(&dest_dir), &p);
+        #[cfg(target_os = "android")]
+        let _wake_guard = android_saf::WriteWakeScopeGuard::new();
+
+        #[cfg(target_os = "android")]
+        android_saf::notify_job_started(&display_archive_name(&archive_path));
+
+        emit_job_state_global("running", None);
+
+        let effective_mode =
+            determine_effective_extract_mode(requested_mode, &archive_path, &dest_dir)?;
+        let journal_path = explicit_journal.unwrap_or_else(|| resolve_journal_path(&archive_path));
+
+        let mut ptr = ActiveJobPointer {
+            archive_path: archive_path.clone(),
+            target_dir: dest_dir.clone(),
+            journal_path: Some(journal_path.to_string_lossy().to_string()),
+            direction: "extract".into(),
+            mode: effective_mode,
+            paused: false,
+            pause_reason: None,
+        };
+        save_active_job_pointer(app, &ptr);
+
+        let writable_source = effective_mode != OperationMode::Safe;
+        let mut storage = match open_extract_storage(&archive_path, writable_source) {
+            Ok(s) => s,
+            Err(err) => {
+                ptr.paused = true;
+                ptr.pause_reason = Some(err.clone());
+                save_active_job_pointer(app, &ptr);
+                job_ctrl.is_running.store(false, Ordering::SeqCst);
+                #[cfg(target_os = "android")]
+                android_saf::notify_paused(&err, 0, 0, 0);
+                emit_job_state_global("paused", Some(&err));
+                return Err(err);
+            }
+        };
+
+        let mut output = match open_extract_output(&dest_dir, &archive_path) {
+            Ok(o) => o,
+            Err(err) => {
+                ptr.paused = true;
+                ptr.pause_reason = Some(err.clone());
+                save_active_job_pointer(app, &ptr);
+                job_ctrl.is_running.store(false, Ordering::SeqCst);
+                #[cfg(target_os = "android")]
+                android_saf::notify_paused(&err, 0, 0, 0);
+                emit_job_state_global("paused", Some(&err));
+                return Err(err);
+            }
+        };
+
         let mut journal = FileJournal::open_or_create(&journal_path).map_err(|e| e.to_string())?;
         let sel_set: Option<HashSet<usize>> = selected_indices.map(|v| v.into_iter().collect());
 
+        let last_metrics = Arc::new(Mutex::new((0usize, 0usize, 0u64)));
+        let metrics_ref = last_metrics.clone();
         let mut emit_progress = |ev: ProgressEvent| {
-            let _ = app.emit("fold://progress", ev);
+            if let Ok(mut m) = metrics_ref.lock() {
+                *m = (ev.done, ev.total, ev.bytes_freed);
+            }
+            emit_progress_global(&ev);
         };
 
-        let opts = ExtractOptions {
-            mode: effective_mode,
-            policy: SafetyPolicy::default(),
-            enable_dedup,
-            emit_stage_events: true,
-            ..Default::default()
+        let run_res = if is_resume {
+            resume_extract_zip(
+                storage.as_mut(),
+                output.as_mut(),
+                &mut journal,
+                effective_mode,
+                &SafetyPolicy::default(),
+                enable_dedup,
+                Some(&job_ctrl.stop_flag),
+                Some(&mut emit_progress),
+            )
+        } else {
+            let opts = ExtractOptions {
+                mode: effective_mode,
+                policy: SafetyPolicy::default(),
+                enable_dedup,
+                emit_stage_events: true,
+                ..Default::default()
+            };
+            extract_zip_with_options(
+                storage.as_mut(),
+                output.as_mut(),
+                &mut journal,
+                &opts,
+                sel_set.as_ref(),
+                Some(&job_ctrl.stop_flag),
+                Some(&mut emit_progress),
+            )
         };
 
-        save_active_job(&app, &archive_path, &dest_dir, "extract");
-        let summary = extract_zip_with_options(
-            &mut storage,
-            &mut output,
-            &mut journal,
-            &opts,
-            sel_set.as_ref(),
-            Some(&cancel_state.0),
-            Some(&mut emit_progress),
-        )
-        .map_err(|e| e.to_string())?;
-        if !summary.cancelled {
-            clear_active_job(&app);
+        job_ctrl.is_running.store(false, Ordering::SeqCst);
+        let (done, total, bytes_freed) = last_metrics
+            .lock()
+            .map(|m| *m)
+            .unwrap_or((0, 0, 0));
+
+        match run_res {
+            Ok(summary) => {
+                if !summary.cancelled {
+                    clear_active_job(app);
+                    #[cfg(target_os = "android")]
+                    android_saf::notify_finished(false);
+                    emit_job_state_global("finished", None);
+                } else {
+                    match job_ctrl.current_stop_kind() {
+                        StopKind::Paused(reason_opt) => {
+                            let reason = reason_opt.unwrap_or_else(|| "Paused".into());
+                            ptr.paused = true;
+                            ptr.pause_reason = Some(reason.clone());
+                            save_active_job_pointer(app, &ptr);
+                            #[cfg(target_os = "android")]
+                            android_saf::notify_paused(&reason, done, total, bytes_freed);
+                            emit_job_state_global("paused", Some(&reason));
+                        }
+                        StopKind::Cancelled | StopKind::None => {
+                            clear_active_job(app);
+                            #[cfg(target_os = "android")]
+                            android_saf::notify_finished(true);
+                            emit_job_state_global("cancelled", None);
+                        }
+                    }
+                }
+                Ok(summary)
+            }
+            Err(err) => {
+                let is_media_pause = matches!(job_ctrl.current_stop_kind(), StopKind::Paused(_))
+                    || is_engine_media_or_perm_error(&err);
+                if is_media_pause {
+                    let reason = match job_ctrl.current_stop_kind() {
+                        StopKind::Paused(Some(r)) => r,
+                        _ => format!("Paused safely: {}", err),
+                    };
+                    ptr.paused = true;
+                    ptr.pause_reason = Some(reason.clone());
+                    save_active_job_pointer(app, &ptr);
+                    #[cfg(target_os = "android")]
+                    android_saf::notify_paused(&reason, done, total, bytes_freed);
+                    emit_job_state_global("paused", Some(&reason));
+                    Ok(ExtractSummary {
+                        extracted_count: done,
+                        total_entries: total,
+                        bytes_extracted: 0,
+                        bytes_freed,
+                        cancelled: true,
+                        duplicates_linked: 0,
+                    })
+                } else {
+                    #[cfg(target_os = "android")]
+                    android_saf::notify_finished(true);
+                    emit_job_state_global("cancelled", Some(&err.to_string()));
+                    Err(err.to_string())
+                }
+            }
         }
-        Ok(summary)
     }
 
-    #[tauri::command]
-    pub fn run_compress(
-        app: AppHandle,
-        cancel_state: State<CancelState>,
+    pub(crate) fn resume_extract_blocking(
+        app: Option<&AppHandle>,
+        job_ctrl: Arc<JobControl>,
+        archive_path: String,
+        dest_dir: String,
+        mode: OperationMode,
+        explicit_journal: Option<PathBuf>,
+    ) -> Result<ExtractSummary, String> {
+        run_extract_common(
+            app,
+            job_ctrl,
+            archive_path,
+            dest_dir,
+            mode,
+            None,
+            false,
+            explicit_journal,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_compress_common(
+        app: Option<&AppHandle>,
+        job_ctrl: Arc<JobControl>,
         source_dir: String,
         archive_path: String,
-        mode: OperationMode,
+        requested_mode: OperationMode,
         use_recycle_bin: bool,
         compression_level: u32,
+        explicit_journal: Option<PathBuf>,
+        is_resume: bool,
     ) -> Result<CompressSummary, String> {
-        cancel_state
-            .0
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-        let p = PathBuf::from(&archive_path);
-        let effective_mode = if mode == OperationMode::SpaceSaver {
+        let _guard = job_ctrl
+            .job_mutex
+            .lock()
+            .map_err(|_| "Job lock poisoned".to_string())?;
+        job_ctrl.reset_for_start();
+
+        #[cfg(target_os = "android")]
+        let _wake_guard = android_saf::WriteWakeScopeGuard::new();
+
+        #[cfg(target_os = "android")]
+        android_saf::notify_job_started(&display_archive_name(&archive_path));
+
+        emit_job_state_global("running", None);
+
+        let effective_mode = if requested_mode == OperationMode::SpaceSaver {
             let probe = probe_space_saver_support(std::path::Path::new(&source_dir))
                 .map_err(|e| e.to_string())?;
-            enforce_probe_for_mode(mode, &probe).0
+            enforce_probe_for_mode(requested_mode, &probe).0
         } else {
-            mode
+            requested_mode
         };
-        let journal_path = p.with_extension("fold-journal");
 
-        let mut storage = FileStorage::create(&p).map_err(|e| e.to_string())?;
+        let p = PathBuf::from(&archive_path);
+        let journal_path = explicit_journal.unwrap_or_else(|| resolve_journal_path(&archive_path));
+
+        let mut ptr = ActiveJobPointer {
+            archive_path: archive_path.clone(),
+            target_dir: source_dir.clone(),
+            journal_path: Some(journal_path.to_string_lossy().to_string()),
+            direction: "compress".into(),
+            mode: effective_mode,
+            paused: false,
+            pause_reason: None,
+        };
+        save_active_job_pointer(app, &ptr);
+
+        let mut storage = if is_resume {
+            FileStorage::open(&p).map_err(|e| e.to_string())?
+        } else {
+            FileStorage::create(&p).map_err(|e| e.to_string())?
+        };
         let mut sources = FileSourceManager::new(PathBuf::from(&source_dir));
         let mut journal = FileJournal::open_or_create(&journal_path).map_err(|e| e.to_string())?;
         let del = if use_recycle_bin {
@@ -652,111 +1186,248 @@ mod commands {
             DeletePolicy::PermanentDelete
         };
 
+        let last_metrics = Arc::new(Mutex::new((0usize, 0usize, 0u64)));
+        let metrics_ref = last_metrics.clone();
         let mut emit_progress = |ev: ProgressEvent| {
-            let _ = app.emit("fold://progress", ev);
+            if let Ok(mut m) = metrics_ref.lock() {
+                *m = (ev.done, ev.total, ev.bytes_freed);
+            }
+            emit_progress_global(&ev);
         };
 
-        save_active_job(&app, &archive_path, &source_dir, "compress");
-        let summary = compress_zip(
-            &mut storage,
-            &mut sources,
-            &mut journal,
-            effective_mode,
-            del,
-            compression_level,
-            Some(&cancel_state.0),
-            Some(&mut emit_progress),
-        )
-        .map_err(|e| e.to_string())?;
-        if !summary.cancelled {
-            clear_active_job(&app);
+        let run_res = if is_resume {
+            resume_compress_zip(
+                &mut storage,
+                &mut sources,
+                &mut journal,
+                effective_mode,
+                del,
+                compression_level,
+                Some(&job_ctrl.stop_flag),
+                Some(&mut emit_progress),
+            )
+        } else {
+            compress_zip(
+                &mut storage,
+                &mut sources,
+                &mut journal,
+                effective_mode,
+                del,
+                compression_level,
+                Some(&job_ctrl.stop_flag),
+                Some(&mut emit_progress),
+            )
+        };
+
+        job_ctrl.is_running.store(false, Ordering::SeqCst);
+        let (done, total, bytes_freed) = last_metrics
+            .lock()
+            .map(|m| *m)
+            .unwrap_or((0, 0, 0));
+
+        match run_res {
+            Ok(summary) => {
+                if !summary.cancelled {
+                    clear_active_job(app);
+                    #[cfg(target_os = "android")]
+                    android_saf::notify_finished(false);
+                    emit_job_state_global("finished", None);
+                } else if let StopKind::Paused(reason_opt) = job_ctrl.current_stop_kind() {
+                    let reason = reason_opt.unwrap_or_else(|| "Paused".into());
+                    ptr.paused = true;
+                    ptr.pause_reason = Some(reason.clone());
+                    save_active_job_pointer(app, &ptr);
+                    #[cfg(target_os = "android")]
+                    android_saf::notify_paused(&reason, done, total, bytes_freed);
+                    emit_job_state_global("paused", Some(&reason));
+                } else {
+                    clear_active_job(app);
+                    #[cfg(target_os = "android")]
+                    android_saf::notify_finished(true);
+                    emit_job_state_global("cancelled", None);
+                }
+                Ok(summary)
+            }
+            Err(err) => {
+                let is_media_pause = matches!(job_ctrl.current_stop_kind(), StopKind::Paused(_))
+                    || is_engine_media_or_perm_error(&err);
+                if is_media_pause {
+                    let reason = match job_ctrl.current_stop_kind() {
+                        StopKind::Paused(Some(r)) => r,
+                        _ => format!("Paused safely: {}", err),
+                    };
+                    ptr.paused = true;
+                    ptr.pause_reason = Some(reason.clone());
+                    save_active_job_pointer(app, &ptr);
+                    #[cfg(target_os = "android")]
+                    android_saf::notify_paused(&reason, done, total, bytes_freed);
+                    emit_job_state_global("paused", Some(&reason));
+                    Ok(CompressSummary {
+                        packed_count: done,
+                        total_sources: total,
+                        archive_bytes: 0,
+                        bytes_freed,
+                        cancelled: true,
+                    })
+                } else {
+                    #[cfg(target_os = "android")]
+                    android_saf::notify_finished(true);
+                    emit_job_state_global("cancelled", Some(&err.to_string()));
+                    Err(err.to_string())
+                }
+            }
         }
-        Ok(summary)
+    }
+
+    pub(crate) fn resume_compress_blocking(
+        app: Option<&AppHandle>,
+        job_ctrl: Arc<JobControl>,
+        source_dir: String,
+        archive_path: String,
+        mode: OperationMode,
+        explicit_journal: Option<PathBuf>,
+    ) -> Result<CompressSummary, String> {
+        run_compress_common(
+            app,
+            job_ctrl,
+            source_dir,
+            archive_path,
+            mode,
+            false,
+            6,
+            explicit_journal,
+            true,
+        )
     }
 
     #[tauri::command]
-    pub fn run_resume_extract(
+    pub async fn run_extract(
         app: AppHandle,
-        cancel_state: State<CancelState>,
+        cancel_state: State<'_, CancelState>,
+        archive_path: String,
+        dest_dir: String,
+        mode: OperationMode,
+        selected_indices: Option<Vec<usize>>,
+        enable_dedup: bool,
+    ) -> Result<ExtractSummary, String> {
+        let ctrl = cancel_state.0.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            run_extract_common(
+                Some(&app),
+                ctrl,
+                archive_path,
+                dest_dir,
+                mode,
+                selected_indices,
+                enable_dedup,
+                None,
+                false,
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    #[tauri::command]
+    pub async fn run_compress(
+        app: AppHandle,
+        cancel_state: State<'_, CancelState>,
+        source_dir: String,
+        archive_path: String,
+        mode: OperationMode,
+        use_recycle_bin: bool,
+        compression_level: u32,
+    ) -> Result<CompressSummary, String> {
+        let ctrl = cancel_state.0.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            run_compress_common(
+                Some(&app),
+                ctrl,
+                source_dir,
+                archive_path,
+                mode,
+                use_recycle_bin,
+                compression_level,
+                None,
+                false,
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    #[tauri::command]
+    pub async fn run_resume_extract(
+        app: AppHandle,
+        cancel_state: State<'_, CancelState>,
         archive_path: String,
         dest_dir: String,
     ) -> Result<ExtractSummary, String> {
-        cancel_state
-            .0
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-        let p = PathBuf::from(&archive_path);
-        let journal_path = p.with_extension("fold-journal");
-
-        let mut storage = FileStorage::open(&p).map_err(|e| e.to_string())?;
-        let mut output = DirOutput::with_motw_source(PathBuf::from(&dest_dir), &p);
-        let mut journal = FileJournal::open_or_create(&journal_path).map_err(|e| e.to_string())?;
-
-        let mut emit_progress = |ev: ProgressEvent| {
-            let _ = app.emit("fold://progress", ev);
-        };
-
-        save_active_job(&app, &archive_path, &dest_dir, "extract");
-        let summary = resume_extract_zip(
-            &mut storage,
-            &mut output,
-            &mut journal,
-            OperationMode::SpaceSaver,
-            &SafetyPolicy::default(),
-            false,
-            Some(&cancel_state.0),
-            Some(&mut emit_progress),
-        )
-        .map_err(|e| e.to_string())?;
-        if !summary.cancelled {
-            clear_active_job(&app);
-        }
-        Ok(summary)
+        let ctrl = cancel_state.0.clone();
+        let ptr = load_active_job_pointer(Some(&app));
+        let mode = ptr
+            .as_ref()
+            .map(|p| p.mode)
+            .unwrap_or(OperationMode::SpaceSaver);
+        let explicit_journal = ptr
+            .and_then(|p| p.journal_path)
+            .map(PathBuf::from);
+        tauri::async_runtime::spawn_blocking(move || {
+            resume_extract_blocking(
+                Some(&app),
+                ctrl,
+                archive_path,
+                dest_dir,
+                mode,
+                explicit_journal,
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     #[tauri::command]
-    pub fn run_resume_compress(
+    pub async fn run_resume_compress(
         app: AppHandle,
-        cancel_state: State<CancelState>,
+        cancel_state: State<'_, CancelState>,
         source_dir: String,
         archive_path: String,
     ) -> Result<CompressSummary, String> {
-        cancel_state
-            .0
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-        let p = PathBuf::from(&archive_path);
-        let journal_path = p.with_extension("fold-journal");
-
-        let mut storage = FileStorage::open(&p).map_err(|e| e.to_string())?;
-        let mut sources = FileSourceManager::new(PathBuf::from(&source_dir));
-        let mut journal = FileJournal::open_or_create(&journal_path).map_err(|e| e.to_string())?;
-
-        let mut emit_progress = |ev: ProgressEvent| {
-            let _ = app.emit("fold://progress", ev);
-        };
-
-        save_active_job(&app, &archive_path, &source_dir, "compress");
-        let summary = resume_compress_zip(
-            &mut storage,
-            &mut sources,
-            &mut journal,
-            OperationMode::SpaceSaver,
-            DeletePolicy::PermanentDelete,
-            6,
-            Some(&cancel_state.0),
-            Some(&mut emit_progress),
-        )
-        .map_err(|e| e.to_string())?;
-        if !summary.cancelled {
-            clear_active_job(&app);
-        }
-        Ok(summary)
+        let ctrl = cancel_state.0.clone();
+        let ptr = load_active_job_pointer(Some(&app));
+        let mode = ptr
+            .as_ref()
+            .map(|p| p.mode)
+            .unwrap_or(OperationMode::SpaceSaver);
+        let explicit_journal = ptr
+            .and_then(|p| p.journal_path)
+            .map(PathBuf::from);
+        tauri::async_runtime::spawn_blocking(move || {
+            resume_compress_blocking(
+                Some(&app),
+                ctrl,
+                source_dir,
+                archive_path,
+                mode,
+                explicit_journal,
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let ctrl = global_job_control().clone();
     tauri::Builder::default()
-        .manage(CancelState(Arc::new(AtomicBool::new(false))))
+        .setup(|app| {
+            if let Ok(mut slot) = app_handle_slot().lock() {
+                *slot = Some(app.handle().clone());
+            }
+            Ok(())
+        })
+        .manage(CancelState(ctrl))
         .invoke_handler(tauri::generate_handler![
             commands::inspect_archive,
             commands::inspect_dropped_paths,
@@ -766,6 +1437,7 @@ pub fn run() {
             commands::get_recovery_info,
             commands::stop_and_keep_done,
             commands::advise_mode,
+            commands::pause_current_job,
             commands::cancel_current_job,
             commands::run_extract,
             commands::run_compress,

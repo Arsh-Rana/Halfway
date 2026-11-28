@@ -21,6 +21,16 @@ class SafTreeHelper(
             return pfd.detachFd()
         }
 
+        @JvmStatic
+        fun openArchiveFdFromUri(context: Context, uriStr: String, mode: String): Int {
+            return openArchiveFd(context, Uri.parse(uriStr), mode)
+        }
+
+        @JvmStatic
+        fun createFromUri(context: Context, uriStr: String): SafTreeHelper {
+            return SafTreeHelper(context, Uri.parse(uriStr))
+        }
+
         fun privateJournalDir(context: Context): File = File(context.filesDir, "journals")
         fun privateTempDir(context: Context): File = File(context.filesDir, "tmp")
     }

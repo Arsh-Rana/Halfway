@@ -114,17 +114,19 @@ Set-Location "src-tauri\gen\android"
 - `testProbeOnRealStorageAndNonTruncatablePipe`: `probe_space_saver` on app storage and non-truncatable pipe fallback (`supported = false` with reason string).
 - `testSafOutputPartRenameAndFallbackAndPrivateJournal`: `engine::extract_zip` into `MockSafDocumentsProvider` covering `.part` + `DocumentsContract.renameDocument`, fallback to `filesDir/tmp` staging when `renameDocument` throws `UnsupportedOperationException`, and `FileJournal` placement strictly inside `filesDir/journals`.
 - `testJournalSurvivesRealProcessKill`: checkpoints a journal in `:killtest` (`JournalKillTestService`), sends `SIGKILL` (`Process.killProcess`), waits for Binder death, and recovers via `engine::describe_recovery_state`.
+- `testForegroundServiceDataSyncNotificationAndPauseCancel`: validates `dataSync` foreground service notification progress/freed bytes plus `Pause`/`Resume`/`Cancel` actions.
+- `testWakeLockHeldOnlyDuringActiveWritesAndReleasedOnFinish`: confirms `PARTIAL_WAKE_LOCK` (`Fold::ActiveWrite`) is acquired only during active writes and released on finish/pause/cancel.
+- `testPermissionRevokedMidJobPausesSafelyAndResumesWithoutDataLoss`: simulates mid-job SAF permission revocation, confirms safe pause without blind truncation, validates `RecoveryReport` persistence, and resumes to 100% file integrity.
 
-## Current Android Scaffold Status (Step 2)
+## Current Android Survival Status (Step 3)
 
 - **Working**:
-  - Rust workspace + Android targets (`aarch64-linux-android`, `x86_64-linux-android`) and debug universal APK (`app-universal-debug.apk`).
-  - `fold-storage` SAF backend (`SafFdStorage`, `SafOutput`, `SafSourceManager`, `probe_storage_provider`) without touching `fold-engine`.
-  - JNI bridge (`src-tauri/src/android_saf.rs`) and Kotlin SAF tree helper (`SafTreeHelper.kt`, `FoldJni.kt`) strictly using SAF `ContentResolver` + `DocumentsContract` + `ParcelFileDescriptor.detachFd()` and app-private `filesDir` for journals/temp files (no `MANAGE_EXTERNAL_STORAGE`).
-  - All 4 `FoldStorageInstrumentedTest` cases passing on `fold-api34` (`x86_64` API 34 emulator).
-- **Still Pending (Later Steps)**:
-  - `src-tauri/android/FoldForegroundService.kt` manifest registration / Tauri command bindings so the React UI triggers SAF pickers and extraction jobs end-to-end.
+  - `FoldForegroundService` (`foregroundServiceType="dataSync"`, `START_STICKY`) registered in `AndroidManifest.xml` with persistent progress + bytes-freed notification and `Pause`/`Resume`/`Cancel` actions; `MainActivity` requests `POST_NOTIFICATIONS` on Android 13+.
+  - Background engine execution via `tauri::async_runtime::spawn_blocking` and `FoldJni`, routing `fold://progress` and `fold://job-state` events to both Android notification and Tauri UI (`ResumeCard` renders `RecoveryReport.plain_language_summary` on restart).
+  - `PARTIAL_WAKE_LOCK` (`Fold::ActiveWrite`) acquired via `GuardedStorage`/`GuardedOutput` + `WriteWakeScopeGuard` during active writes and released immediately on pause, media loss, cancel, or finish.
+  - Safe pause on mid-job SAF permission revocation or `ACTION_MEDIA_*` unmount without truncating unextracted archive bytes blindly.
+  - All `7/7` `FoldStorageInstrumentedTest` tests passed on `fold-api34`, plus live `adb shell am kill` (FGS kept process alive) and `adb shell am force-stop` chaos recovery trials (`PASS:450/450` verified files on resume).
+- **Still Pending / Not Covered on Emulator**:
+  - SAF document picker UI wiring & Android `ACTION_VIEW`/`ACTION_SEND` intents (Steps 4–5).
   - External C/C++ worker drivers (`7z`, `rar`, `wim`, `dar`) remain unlinked stubs in `crates/worker`.
-- **Emulator-Only vs Real Device Coverage**:
-  - Verified on `x86_64` API 34 emulator (`MockSafDocumentsProvider` + pipe fd): detached fd read/write/`ftruncate`/`fsync`, `.part` + `renameDocument` + `filesDir/tmp` fallback, `filesDir/journals` durability across `SIGKILL`.
-  - Requires a physical Android device to verify: OEM `ExternalStorageProvider`, removable SD card (exFAT/FAT32) `ftruncate`/`fstatvfs` reclaim thresholds, cloud `DocumentsProvider` virtual/non-seekable fds (Google Drive, OneDrive), and `arm64-v8a` runtime execution.
+  - Real device coverage needed for: hardware Doze / vendor battery savers (OneUI/MIUI/ColorOS), physical SD card ejection broadcasts, OEM `ExternalStorageProvider` behavior, `arm64-v8a` runtime execution, and genuine kernel low-memory killer (`LMK`) pressure.

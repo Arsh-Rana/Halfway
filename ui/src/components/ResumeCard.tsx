@@ -30,10 +30,11 @@ export function ResumeCard({
   const [showDetails, setShowDetails] = useState(false);
 
   const total = recovery.completed_count + recovery.remaining_count;
-  const calmSummary =
+  const fallbackSummary =
     recovery.direction === "compress"
       ? `Compression was interrupted. ${recovery.completed_count.toLocaleString()} of ${total.toLocaleString()} files are safely packed. The rest remain untouched.`
       : `Extraction was interrupted. ${recovery.completed_count.toLocaleString()} of ${total.toLocaleString()} files are safely extracted. The archive still contains the rest.`;
+  const calmSummary = recovery.report.plain_language_summary || fallbackSummary;
 
   const lastRecordTime =
     recovery.last_record_epoch_ms !== null
@@ -57,6 +58,9 @@ export function ResumeCard({
       }
     >
       <p className="fold-resume-card__summary">{calmSummary}</p>
+      {recovery.pause_reason && (
+        <Mono muted>{`Pause reason: ${recovery.pause_reason}`}</Mono>
+      )}
 
       <div className="fold-resume-card__facts">
         <div className="fold-resume-card__fact">

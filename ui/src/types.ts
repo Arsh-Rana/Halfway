@@ -124,5 +124,6 @@ export interface StartupRecoveryInfo {
   bytes_freed: number;
   last_record_epoch_ms: number | null;
   last_record_seq: number | null;
+  pause_reason?: string | null;
   report: RecoveryReport;
 }

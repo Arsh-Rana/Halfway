@@ -21,8 +21,8 @@ pub use real::{
     read_motw_stream, write_motw_stream, DirOutput, FileJournal, FileSourceManager, FileStorage,
 };
 #[cfg(unix)]
-pub use saf::SafFdStorage;
-pub use saf::{SafOutput, SafSourceManager, SafTreeBridge};
+pub use saf::{available_bytes_for_fd, SafFdStorage};
+pub use saf::{is_permission_or_media_lost, SafOutput, SafSourceManager, SafTreeBridge};
 pub use traits::{Journal, Output, SourceManager, Storage};
 
 #[cfg(test)]

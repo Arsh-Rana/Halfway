@@ -1,9 +1,11 @@
 package app.fold.archiver
 
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -35,9 +37,13 @@ class FoldStorageInstrumentedTest {
     @Before
     fun setUp() {
         context = InstrumentationRegistry.getInstrumentation().targetContext
+        MockSafDocumentsProvider.resetSimulation()
         File(context.cacheDir, "mock_saf").deleteRecursively()
+        File(context.filesDir, "active-job.json").delete()
         SafTreeHelper.privateJournalDir(context).deleteRecursively()
         SafTreeHelper.privateTempDir(context).deleteRecursively()
+        FoldForegroundService.attachAppContext(context)
+        FoldForegroundService.releaseWriteWakeLock()
     }
 
     private fun buildMinimalStoredZip(entries: List<Pair<String, ByteArray>>): ByteArray {
@@ -278,5 +284,143 @@ class FoldStorageInstrumentedTest {
         assertEquals("keep.txt", completed.getString(0))
         assertEquals(1, remaining.length())
         assertEquals("pending.txt", remaining.getString(0))
+    }
+
+    @Test
+    fun testForegroundServiceDataSyncNotificationAndPauseCancel() {
+        FoldForegroundService.startForJob(context, "bundle.zip")
+        val deadline = System.currentTimeMillis() + 5000L
+        while (!FoldForegroundService.isForegroundActive && System.currentTimeMillis() < deadline) {
+            Thread.sleep(25)
+        }
+        assertTrue("Foreground service must start", FoldForegroundService.isForegroundActive)
+
+        // Advance progress past throttle window and inspect active Notification
+        Thread.sleep(300)
+        FoldForegroundService.jniOnProgress(3, 10, 4096L)
+        assertTrue(FoldForegroundService.lastNotificationTitle.contains("bundle.zip"))
+        assertTrue(FoldForegroundService.lastNotificationText.contains("3/10 files"))
+        assertTrue(FoldForegroundService.lastNotificationText.contains("4.0 KB freed"))
+
+        val notif = FoldForegroundService.buildNotification(context)
+        val actionTitles = notif.actions.map { it.title.toString() }
+        assertTrue("Expected Pause action in $actionTitles", actionTitles.contains("Pause"))
+        assertTrue("Expected Cancel action in $actionTitles", actionTitles.contains("Cancel"))
+
+        // Pause via service intent -> notification switches to Resume + Cancel and releases wake lock
+        val pauseIntent = Intent(context, FoldForegroundService::class.java).apply {
+            action = FoldForegroundService.ACTION_PAUSE
+        }
+        context.startService(pauseIntent)
+        val pauseDeadline = System.currentTimeMillis() + 5000L
+        while (FoldForegroundService.currentState != "paused" && System.currentTimeMillis() < pauseDeadline) {
+            Thread.sleep(25)
+        }
+        assertEquals("paused", FoldForegroundService.currentState)
+        assertFalse("WakeLock must be released on pause", FoldForegroundService.isWakeLockHeld)
+        val pausedNotif = FoldForegroundService.buildNotification(context)
+        val pausedActions = pausedNotif.actions.map { it.title.toString() }
+        assertTrue("Expected Resume action in $pausedActions", pausedActions.contains("Resume"))
+        assertTrue("Expected Cancel action in $pausedActions", pausedActions.contains("Cancel"))
+
+        // Cancel via service intent -> removes foreground service & notification
+        val cancelIntent = Intent(context, FoldForegroundService::class.java).apply {
+            action = FoldForegroundService.ACTION_CANCEL
+        }
+        context.startService(cancelIntent)
+        val cancelDeadline = System.currentTimeMillis() + 5000L
+        while (FoldForegroundService.isForegroundActive && System.currentTimeMillis() < cancelDeadline) {
+            Thread.sleep(25)
+        }
+        assertFalse("Foreground service must stop on cancel", FoldForegroundService.isForegroundActive)
+        assertFalse("WakeLock must be released on cancel", FoldForegroundService.isWakeLockHeld)
+    }
+
+    @Test
+    fun testWakeLockHeldOnlyDuringActiveWritesAndReleasedOnFinish() {
+        assertFalse("WakeLock must not be held while idle", FoldForegroundService.isWakeLockHeld)
+        val acquiresBefore = FoldForegroundService.wakeLockAcquireCount.get()
+        val releasesBefore = FoldForegroundService.wakeLockReleaseCount.get()
+
+        val zipBytes = buildMinimalStoredZip(
+            listOf(
+                "a.txt" to "alpha-payload".toByteArray(),
+                "b.txt" to "beta-payload".toByteArray(),
+            )
+        )
+        val zipFile = File(context.cacheDir, "wakelock_test.zip").apply { writeBytes(zipBytes) }
+        val outDir = File(context.cacheDir, "wakelock_out").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+
+        val res = JSONObject(
+            FoldJni.nativeRunExtractJob(zipFile.absolutePath, outDir.absolutePath, "SpaceSaver")
+        )
+        assertFalse("Unexpected error: $res", res.has("error"))
+        assertEquals(2, res.getInt("extracted_count"))
+        assertTrue(
+            "WakeLock must be acquired while actively writing",
+            FoldForegroundService.wakeLockAcquireCount.get() > acquiresBefore
+        )
+        assertTrue(
+            "WakeLock must be released when finished",
+            FoldForegroundService.wakeLockReleaseCount.get() > releasesBefore
+        )
+        assertFalse("WakeLock must not remain held after finish", FoldForegroundService.isWakeLockHeld)
+    }
+
+    @Test
+    fun testPermissionRevokedMidJobPausesSafelyAndResumesWithoutDataLoss() {
+        val zipBytes = buildMinimalStoredZip(
+            listOf(
+                "one.txt" to "first verified payload".toByteArray(),
+                "two.txt" to "second payload surviving revoke".toByteArray(),
+                "three.txt" to "third payload surviving revoke".toByteArray(),
+            )
+        )
+        val zipFile = File(context.cacheDir, "revoke_saf.zip").apply { writeBytes(zipBytes) }
+        val origLen = zipFile.length()
+        val treeUri = DocumentsContract.buildTreeDocumentUri(
+            MockSafDocumentsProvider.AUTHORITY,
+            MockSafDocumentsProvider.ROOT_RENAME_OK,
+        )
+
+        // Revoke SAF permission after 1st output document is created
+        MockSafDocumentsProvider.revokeAccessAfterCreates = 1
+
+        val firstRes = JSONObject(
+            FoldJni.nativeRunExtractJob(zipFile.absolutePath, treeUri.toString(), "SpaceSaver")
+        )
+        assertTrue("Expected safe pause instead of crash", firstRes.optBoolean("cancelled"))
+        assertFalse("WakeLock must be released on safe pause", FoldForegroundService.isWakeLockHeld)
+
+        // Verified entry 0 may already be committed/truncated, but un-extracted entries remain intact
+        // (127 bytes == one.txt [59B] + two.txt [68B]); un-extracted entries are NEVER truncated blindly.
+        assertTrue(
+            "Archive must still retain unextracted entries (len=${zipFile.length()}, orig=$origLen)",
+            zipFile.length() >= 127L && zipFile.length() <= origLen
+        )
+
+        // Recovery check reads app-private journal + active-job.json with RecoveryReport text
+        val recStr = FoldJni.nativeReadStartupRecovery()
+        assertTrue("Startup recovery JSON must exist: $recStr", recStr != "null")
+        val recJson = JSONObject(recStr)
+        assertEquals(1, recJson.getInt("completed_count"))
+        assertEquals(2, recJson.getInt("remaining_count"))
+        assertTrue(recJson.getJSONObject("report").getString("plain_language_summary").isNotEmpty())
+        assertTrue(recJson.optString("pause_reason").isNotEmpty())
+
+        // Restore permission and resume cleanly via FoldJni.nativeResumeActiveJob
+        MockSafDocumentsProvider.resetSimulation()
+        val resumeRes = JSONObject(FoldJni.nativeResumeActiveJob())
+        assertFalse("Unexpected resume error: $resumeRes", resumeRes.has("error"))
+        assertFalse(resumeRes.optBoolean("cancelled"))
+
+        val rootDir = MockSafDocumentsProvider.rootBaseDir(context, MockSafDocumentsProvider.ROOT_RENAME_OK)
+        assertEquals("first verified payload", File(rootDir, "one.txt").readText())
+        assertEquals("second payload surviving revoke", File(rootDir, "two.txt").readText())
+        assertEquals("third payload surviving revoke", File(rootDir, "three.txt").readText())
+        assertEquals("null", FoldJni.nativeReadStartupRecovery())
     }
 }

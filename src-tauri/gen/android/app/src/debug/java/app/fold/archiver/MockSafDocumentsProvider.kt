@@ -22,6 +22,21 @@ class MockSafDocumentsProvider : DocumentsProvider() {
         const val ROOT_RENAME_OK = "rename_ok"
         const val ROOT_NO_RENAME = "no_rename"
 
+        @Volatile
+        var revokeAccessAfterCreates: Int = -1
+
+        @Volatile
+        var revokeAccess: Boolean = false
+
+        @Volatile
+        var createCount: Int = 0
+
+        fun resetSimulation() {
+            revokeAccessAfterCreates = -1
+            revokeAccess = false
+            createCount = 0
+        }
+
         private val DEFAULT_ROOT_PROJECTION = arrayOf(
             Root.COLUMN_ROOT_ID,
             Root.COLUMN_FLAGS,
@@ -122,6 +137,17 @@ class MockSafDocumentsProvider : DocumentsProvider() {
     }
 
     override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String {
+        if (revokeAccess) {
+            throw SecurityException("Simulated SAF storage permission revoked")
+        }
+        val limit = revokeAccessAfterCreates
+        if (limit >= 0 && mimeType != Document.MIME_TYPE_DIR && displayName != ".fold-space-probe.tmp") {
+            val idx = createCount++
+            if (idx >= limit) {
+                revokeAccess = true
+                throw SecurityException("Simulated SAF storage permission revoked mid-job")
+            }
+        }
         val parent = docIdToFile(parentDocumentId)
         val child = File(parent, displayName)
         if (mimeType == Document.MIME_TYPE_DIR) {
