@@ -49,6 +49,14 @@ impl SafFdStorage {
         Self { file }
     }
 
+    /// Returns `true` when the underlying fd supports seeking (`lseek`), so `content://` URIs
+    /// can be read/truncated directly without copying to temp storage.
+    pub fn is_seekable(&self) -> bool {
+        use std::io::{Seek, SeekFrom};
+        let mut f = &self.file;
+        f.seek(SeekFrom::End(0)).is_ok()
+    }
+
     /// Queries available bytes on the underlying filesystem via `fstatvfs(2)`.
     pub fn available_bytes(&self) -> Result<u64, StorageError> {
         available_bytes_for_fd(self.file.as_raw_fd())
