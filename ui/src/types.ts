@@ -141,3 +141,24 @@ export interface StartupRecoveryInfo {
   pause_reason?: string | null;
   report: RecoveryReport;
 }
+
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string;
+  tag_name: string;
+  update_available: boolean;
+  platform: string;
+  asset_name: string | null;
+  asset_url: string | null;
+  asset_size_bytes: number | null;
+  release_url: string | null;
+  release_notes: string | null;
+}
+
+export type UpdateStatus =
+  | "idle"
+  | "checking"
+  | "available"
+  | "up_to_date"
+  | "installing"
+  | "error";

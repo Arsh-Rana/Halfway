@@ -5,13 +5,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use engine::{
-    advise_operation_mode, check_zip_bomb, compress_zip, describe_recovery_state,
-    dry_run_extract, enforce_probe_for_mode, extract_fold, extract_tar_gz,
-    extract_zip_with_options, finalize_partial_compress, finalize_partial_extract,
-    parse_central_directory, parse_fold_footer, preview_archive_nested, resume_compress_zip,
-    resume_extract_zip, validate_entry_path_or_dir, ArchiveFormat, CompressSummary, DeletePolicy,
-    DryRunReport, EngineError, ExtractOptions, ExtractSummary, FormatCapabilities, OperationMode,
-    PreviewNode, ProgressEvent, RecoveryReport, RecoveryState, SafetyPolicy, StorageAdvice,
+    advise_operation_mode, check_zip_bomb, compress_zip, describe_recovery_state, dry_run_extract,
+    enforce_probe_for_mode, extract_fold, extract_tar_gz, extract_zip_with_options,
+    finalize_partial_compress, finalize_partial_extract, parse_central_directory,
+    parse_fold_footer, preview_archive_nested, resume_compress_zip, resume_extract_zip,
+    validate_entry_path_or_dir, ArchiveFormat, CompressSummary, DeletePolicy, DryRunReport,
+    EngineError, ExtractOptions, ExtractSummary, FormatCapabilities, OperationMode, PreviewNode,
+    ProgressEvent, RecoveryReport, RecoveryState, SafetyPolicy, StorageAdvice,
 };
 use storage::{
     is_permission_or_media_lost, probe_space_saver_support, DirOutput, FileJournal,
@@ -21,6 +21,7 @@ use storage::{
 
 #[cfg(target_os = "android")]
 mod android_saf;
+mod updater;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StopKind {
@@ -223,10 +224,7 @@ fn resolve_journal_path(archive_path: &str) -> PathBuf {
     if let Some(files_dir) = android_saf::app_files_dir() {
         let jdir = files_dir.join("journals");
         let _ = std::fs::create_dir_all(&jdir);
-        let raw_name = archive_path
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or("archive");
+        let raw_name = archive_path.rsplit(['/', '\\']).next().unwrap_or("archive");
         let safe_stem: String = raw_name
             .chars()
             .map(|c| {
@@ -237,7 +235,11 @@ fn resolve_journal_path(archive_path: &str) -> PathBuf {
                 }
             })
             .collect();
-        return jdir.join(format!("{}-{}.fold-journal", safe_stem, fnv1a_64_hex(archive_path)));
+        return jdir.join(format!(
+            "{}-{}.fold-journal",
+            safe_stem,
+            fnv1a_64_hex(archive_path)
+        ));
     }
 
     PathBuf::from(archive_path).with_extension("fold-journal")
@@ -272,7 +274,10 @@ fn clear_active_job(app: Option<&AppHandle>) {
 }
 
 fn display_archive_name(archive_path: &str) -> String {
-    let decoded = archive_path.rsplit(['/', '\\']).next().unwrap_or(archive_path);
+    let decoded = archive_path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(archive_path);
     if decoded.is_empty() {
         "Archive".to_string()
     } else {
@@ -683,7 +688,8 @@ mod commands {
     fn open_inspect_storage(archive_path: &str) -> Result<(Box<dyn Storage>, bool), String> {
         #[cfg(target_os = "android")]
         if archive_path.starts_with("content://") {
-            return android_saf::open_content_storage(archive_path, false).map_err(|e| e.to_string());
+            return android_saf::open_content_storage(archive_path, false)
+                .map_err(|e| e.to_string());
         }
 
         let s = FileStorage::open(std::path::Path::new(archive_path)).map_err(|e| e.to_string())?;
@@ -884,7 +890,9 @@ mod commands {
         inspect_archive_with_meta(&archive_path)?
             .0
             .dry_run
-            .ok_or_else(|| "Dry-run preflight is not available for this archive format.".to_string())
+            .ok_or_else(|| {
+                "Dry-run preflight is not available for this archive format.".to_string()
+            })
     }
 
     #[tauri::command]
@@ -1040,9 +1048,11 @@ mod commands {
 
         let mut storage_box = open_extract_storage(&archive_path, true)?;
         let kept = if report.direction == "compress" {
-            finalize_partial_compress(storage_box.as_mut(), &mut journal).map_err(|e| e.to_string())?
+            finalize_partial_compress(storage_box.as_mut(), &mut journal)
+                .map_err(|e| e.to_string())?
         } else {
-            finalize_partial_extract(storage_box.as_mut(), &mut journal).map_err(|e| e.to_string())?
+            finalize_partial_extract(storage_box.as_mut(), &mut journal)
+                .map_err(|e| e.to_string())?
         };
 
         clear_active_job(Some(&app));
@@ -1087,7 +1097,10 @@ mod commands {
         cancel_state.0.request_cancel();
     }
 
-    fn open_extract_storage(archive_path: &str, writable: bool) -> Result<Box<dyn Storage>, String> {
+    fn open_extract_storage(
+        archive_path: &str,
+        writable: bool,
+    ) -> Result<Box<dyn Storage>, String> {
         #[cfg(target_os = "android")]
         {
             if archive_path.starts_with("content://") {
@@ -1095,7 +1108,8 @@ mod commands {
                     .map_err(|e| e.to_string())?;
                 return Ok(s);
             }
-            let s = FileStorage::open(std::path::Path::new(archive_path)).map_err(|e| e.to_string())?;
+            let s =
+                FileStorage::open(std::path::Path::new(archive_path)).map_err(|e| e.to_string())?;
             return Ok(Box::new(android_saf::GuardedStorage::new(
                 s,
                 global_job_control().clone(),
@@ -1104,7 +1118,8 @@ mod commands {
         #[cfg(not(target_os = "android"))]
         {
             let _ = writable;
-            let s = FileStorage::open(std::path::Path::new(archive_path)).map_err(|e| e.to_string())?;
+            let s =
+                FileStorage::open(std::path::Path::new(archive_path)).map_err(|e| e.to_string())?;
             Ok(Box::new(s))
         }
     }
@@ -1113,7 +1128,8 @@ mod commands {
         #[cfg(target_os = "android")]
         {
             if dest_dir.starts_with("content://") {
-                let o = android_saf::open_saf_output_from_uri(dest_dir).map_err(|e| e.to_string())?;
+                let o =
+                    android_saf::open_saf_output_from_uri(dest_dir).map_err(|e| e.to_string())?;
                 return Ok(Box::new(android_saf::GuardedOutput::new(
                     o,
                     global_job_control().clone(),
@@ -1146,8 +1162,7 @@ mod commands {
         }
         #[cfg(target_os = "android")]
         if dest_dir.starts_with("content://") {
-            let probe =
-                android_saf::probe_saf_tree_uri(dest_dir).map_err(|e| e.to_string())?;
+            let probe = android_saf::probe_saf_tree_uri(dest_dir).map_err(|e| e.to_string())?;
             return Ok(enforce_probe_for_mode(mode, &probe).0);
         }
 
@@ -1299,10 +1314,7 @@ mod commands {
         };
 
         job_ctrl.is_running.store(false, Ordering::SeqCst);
-        let (done, total, bytes_freed) = last_metrics
-            .lock()
-            .map(|m| *m)
-            .unwrap_or((0, 0, 0));
+        let (done, total, bytes_freed) = last_metrics.lock().map(|m| *m).unwrap_or((0, 0, 0));
 
         match run_res {
             Ok(summary) => {
@@ -1480,10 +1492,7 @@ mod commands {
         };
 
         job_ctrl.is_running.store(false, Ordering::SeqCst);
-        let (done, total, bytes_freed) = last_metrics
-            .lock()
-            .map(|m| *m)
-            .unwrap_or((0, 0, 0));
+        let (done, total, bytes_freed) = last_metrics.lock().map(|m| *m).unwrap_or((0, 0, 0));
 
         match run_res {
             Ok(summary) => {
@@ -1629,9 +1638,7 @@ mod commands {
             .as_ref()
             .map(|p| p.mode)
             .unwrap_or(OperationMode::SpaceSaver);
-        let explicit_journal = ptr
-            .and_then(|p| p.journal_path)
-            .map(PathBuf::from);
+        let explicit_journal = ptr.and_then(|p| p.journal_path).map(PathBuf::from);
         tauri::async_runtime::spawn_blocking(move || {
             resume_extract_blocking(
                 Some(&app),
@@ -1659,9 +1666,7 @@ mod commands {
             .as_ref()
             .map(|p| p.mode)
             .unwrap_or(OperationMode::SpaceSaver);
-        let explicit_journal = ptr
-            .and_then(|p| p.journal_path)
-            .map(PathBuf::from);
+        let explicit_journal = ptr.and_then(|p| p.journal_path).map(PathBuf::from);
         tauri::async_runtime::spawn_blocking(move || {
             resume_compress_blocking(
                 Some(&app),
@@ -1671,6 +1676,22 @@ mod commands {
                 mode,
                 explicit_journal,
             )
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    #[tauri::command]
+    pub async fn check_for_update() -> Result<crate::updater::UpdateCheckResult, String> {
+        tauri::async_runtime::spawn_blocking(crate::updater::check_for_update_blocking)
+            .await
+            .map_err(|e| e.to_string())?
+    }
+
+    #[tauri::command]
+    pub async fn install_update(asset_url: String, asset_name: String) -> Result<String, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::updater::install_update_blocking(asset_url, asset_name)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -1706,6 +1727,8 @@ pub fn run() {
             commands::run_compress,
             commands::run_resume_extract,
             commands::run_resume_compress,
+            commands::check_for_update,
+            commands::install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Fold Tauri application");

@@ -14,7 +14,22 @@ import {
   SpaceSaverProbeResult,
   StartupRecoveryInfo,
   ThemePreference,
+  UpdateCheckResult,
+  UpdateStatus,
 } from "./types";
+
+const AUTO_CHECK_KEY = "fold-auto-check-updates";
+
+function loadAutoCheckPref(): boolean {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      return window.localStorage.getItem(AUTO_CHECK_KEY) !== "false";
+    }
+  } catch {
+    // Ignore storage access failures in restricted WebViews.
+  }
+  return true;
+}
 
 export function detectSystemTheme(): "dark" | "light" {
   if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
@@ -50,6 +65,10 @@ interface FoldStore {
   isRunning: boolean;
   lastSummary: JobDoneSummary | null;
   statusMessage: string;
+  autoCheckUpdates: boolean;
+  updateInfo: UpdateCheckResult | null;
+  updateStatus: UpdateStatus;
+  updateMessage: string;
 
   setScreen: (screen: Screen, push?: boolean) => void;
   goBackScreen: () => Screen;
@@ -76,6 +95,9 @@ interface FoldStore {
   setIsRunning: (b: boolean) => void;
   setLastSummary: (s: JobDoneSummary | null) => void;
   setStatusMessage: (s: string) => void;
+  setAutoCheckUpdates: (v: boolean) => void;
+  setUpdateResult: (info: UpdateCheckResult | null) => void;
+  setUpdateState: (status: UpdateStatus, message: string) => void;
 }
 
 export const useFoldStore = create<FoldStore>((set, get) => ({
@@ -105,6 +127,10 @@ export const useFoldStore = create<FoldStore>((set, get) => ({
   isRunning: false,
   lastSummary: null,
   statusMessage: "Drop an archive or folder to get started.",
+  autoCheckUpdates: loadAutoCheckPref(),
+  updateInfo: null,
+  updateStatus: "idle",
+  updateMessage: "",
 
   setScreen: (nextScreen, push = true) =>
     set((s) => {
@@ -266,4 +292,14 @@ export const useFoldStore = create<FoldStore>((set, get) => ({
   setIsRunning: (isRunning) => set({ isRunning }),
   setLastSummary: (lastSummary) => set({ lastSummary }),
   setStatusMessage: (statusMessage) => set({ statusMessage }),
+  setAutoCheckUpdates: (autoCheckUpdates) => {
+    try {
+      window.localStorage?.setItem(AUTO_CHECK_KEY, autoCheckUpdates ? "true" : "false");
+    } catch {
+      // Ignore storage access failures.
+    }
+    set({ autoCheckUpdates });
+  },
+  setUpdateResult: (updateInfo) => set({ updateInfo }),
+  setUpdateState: (updateStatus, updateMessage) => set({ updateStatus, updateMessage }),
 }));
