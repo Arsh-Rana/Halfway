@@ -52,7 +52,7 @@ import {
 const formatBytes = formatSpaceBytes;
 
 const SCREEN_TITLES: Record<Screen, string> = {
-  home: "Fold",
+  home: "Halfway",
   preflight: "Preflight",
   progress: "Progress",
   resume: "Resume",
@@ -535,7 +535,7 @@ export default function App() {
           : "No installer asset uploaded yet for this platform.";
         store.setUpdateState(
           "available",
-          `Fold ${info.tag_name} is available (installed v${info.current_version}). ${assetNote}`
+          `Halfway ${info.tag_name} is available (installed v${info.current_version}). ${assetNote}`
         );
       } else if (!silent) {
         store.setUpdateState(
@@ -1270,7 +1270,7 @@ export default function App() {
 
             <Card title="Android Storage & Permissions" compact>
               <p className="body-sm">
-                Fold uses Storage Access Framework document permissions and app-private journals. It never requests broad storage access.
+                Halfway uses Storage Access Framework document permissions and app-private journals. It never requests broad storage access.
               </p>
               <Mono muted>
                 Active writes hold a partial wake lock only while writing and release it on pause or finish.

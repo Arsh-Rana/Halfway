@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 pub const RELEASES_API_URL: &str =
-    "https://api.github.com/repos/Arsh-Rana/fold/releases?per_page=10";
+    "https://api.github.com/repos/Arsh-Rana/Halfway/releases?per_page=10";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UpdateCheckResult {
@@ -37,7 +37,7 @@ pub fn is_trusted_github_asset_url(url: &str) -> bool {
     if url.is_empty() || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return false;
     }
-    url.starts_with("https://github.com/Arsh-Rana/fold/")
+    url.starts_with("https://github.com/Arsh-Rana/Halfway/")
         || url.starts_with("https://objects.githubusercontent.com/")
         || url.starts_with("https://release-assets.githubusercontent.com/")
 }
@@ -291,7 +291,7 @@ pub fn check_for_update_blocking() -> Result<UpdateCheckResult, String> {
                 "--max-time",
                 "15",
                 "-A",
-                concat!("Fold/", env!("CARGO_PKG_VERSION")),
+                concat!("Halfway/", env!("CARGO_PKG_VERSION")),
                 "-H",
                 "Accept: application/vnd.github+json",
                 RELEASES_API_URL,
@@ -340,7 +340,7 @@ pub fn install_update_blocking(asset_url: String, asset_name: String) -> Result<
                 "--max-time",
                 "300",
                 "-A",
-                concat!("Fold/", env!("CARGO_PKG_VERSION")),
+                concat!("Halfway/", env!("CARGO_PKG_VERSION")),
                 "-o",
             ])
             .arg(&part_path)
@@ -407,18 +407,18 @@ mod tests {
     #[test]
     fn url_allowlist_and_filename_checks_reject_untrusted_targets() {
         assert!(is_trusted_github_asset_url(
-            "https://github.com/Arsh-Rana/fold/releases/download/v0.2.0/Fold_0.2.0_x64-setup.exe"
+            "https://github.com/Arsh-Rana/Halfway/releases/download/v0.2.0/Halfway_0.2.0_x64-setup.exe"
         ));
         assert!(!is_trusted_github_asset_url(
-            "http://github.com/Arsh-Rana/fold/releases"
+            "http://github.com/Arsh-Rana/Halfway/releases"
         ));
         assert!(!is_trusted_github_asset_url(
-            "https://evil.example.com/Fold_0.2.0_x64-setup.exe"
+            "https://evil.example.com/Halfway_0.2.0_x64-setup.exe"
         ));
         assert!(sanitize_asset_filename("app-universal-release.apk", "android").is_ok());
         assert!(sanitize_asset_filename("../evil.apk", "android").is_err());
-        assert!(sanitize_asset_filename("Fold_0.2.0_x64-setup.exe", "android").is_err());
-        assert!(sanitize_asset_filename("Fold_0.2.0_x64-setup.exe", "windows").is_ok());
+        assert!(sanitize_asset_filename("Halfway_0.2.0_x64-setup.exe", "android").is_err());
+        assert!(sanitize_asset_filename("Halfway_0.2.0_x64-setup.exe", "windows").is_ok());
     }
 
     #[test]
@@ -427,24 +427,24 @@ mod tests {
           {
             "tag_name": "v9.9.9",
             "draft": true,
-            "html_url": "https://github.com/Arsh-Rana/fold/releases/tag/v9.9.9",
+            "html_url": "https://github.com/Arsh-Rana/Halfway/releases/tag/v9.9.9",
             "assets": []
           },
           {
             "tag_name": "v0.2.0",
             "draft": false,
-            "html_url": "https://github.com/Arsh-Rana/fold/releases/tag/v0.2.0",
+            "html_url": "https://github.com/Arsh-Rana/Halfway/releases/tag/v0.2.0",
             "body": "Bug fixes and faster verify.",
             "assets": [
               {
-                "name": "Fold_0.2.0_x64-setup.exe",
+                "name": "Halfway_0.2.0_x64-setup.exe",
                 "size": 2560000,
-                "browser_download_url": "https://github.com/Arsh-Rana/fold/releases/download/v0.2.0/Fold_0.2.0_x64-setup.exe"
+                "browser_download_url": "https://github.com/Arsh-Rana/Halfway/releases/download/v0.2.0/Halfway_0.2.0_x64-setup.exe"
               },
               {
                 "name": "app-universal-release.apk",
                 "size": 24192000,
-                "browser_download_url": "https://github.com/Arsh-Rana/fold/releases/download/v0.2.0/app-universal-release.apk"
+                "browser_download_url": "https://github.com/Arsh-Rana/Halfway/releases/download/v0.2.0/app-universal-release.apk"
               }
             ]
           }
@@ -453,7 +453,10 @@ mod tests {
         let win = parse_releases_json("0.1.0", "windows", sample).unwrap();
         assert!(win.update_available);
         assert_eq!(win.latest_version, "0.2.0");
-        assert_eq!(win.asset_name.as_deref(), Some("Fold_0.2.0_x64-setup.exe"));
+        assert_eq!(
+            win.asset_name.as_deref(),
+            Some("Halfway_0.2.0_x64-setup.exe")
+        );
 
         let and = parse_releases_json("0.1.0", "android", sample).unwrap();
         assert!(and.update_available);
