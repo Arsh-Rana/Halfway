@@ -15,20 +15,26 @@ body {
 }
 
 .app-shell {
-  max-width: 960px;
+  max-width: 840px;
   margin: 0 auto;
   padding: var(--space-4);
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-4);
   font-variant-numeric: tabular-nums;
 }
 
 .topbar {
+  position: sticky;
+  top: 0;
+  z-index: 15;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding-bottom: var(--space-2);
+  padding: var(--space-2) 0;
+  background-color: var(--bg-glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--border-default);
 }
 
@@ -41,13 +47,18 @@ body {
 .brand h1 {
   margin: 0;
   font-size: var(--text-xl);
-  font-weight: 500;
+  font-weight: 600;
+  letter-spacing: -0.02em;
   text-wrap: balance;
 }
 
 .tabs {
   display: flex;
-  gap: var(--space-1);
+  gap: 2px;
+  padding: 3px;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-pill);
 }
 
 .row {
@@ -71,14 +82,16 @@ body {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
-  padding: var(--space-4);
+  box-shadow: var(--shadow-card);
+  padding: 20px;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  transition: border-color var(--duration-fast) var(--ease-out);
 }
 
 .fold-card--compact {
-  padding: var(--space-3);
+  padding: 14px 16px;
   gap: var(--space-2);
 }
 
@@ -128,17 +141,18 @@ body {
   transition:
     background-color var(--duration-fast) var(--ease-out),
     border-color var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out);
+    color var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-out);
 }
 
 .fold-btn--md {
-  height: 32px;
-  padding: 0 var(--space-3);
+  height: 36px;
+  padding: 0 14px;
 }
 
 .fold-btn--sm {
-  height: 28px;
-  padding: 0 var(--space-2);
+  height: 32px;
+  padding: 0 12px;
   font-size: var(--text-xs);
 }
 
@@ -148,7 +162,13 @@ body {
 }
 
 .fold-btn:active:not(:disabled) {
-  background-color: var(--bg-inset);
+  background-color: var(--bg-elevated);
+  transform: scale(0.985);
+}
+
+.tabs .fold-btn {
+  border-radius: var(--radius-pill);
+  border-color: transparent;
 }
 
 .fold-btn:focus-visible {
@@ -213,8 +233,8 @@ body {
   align-items: center;
   gap: var(--space-1);
   height: 24px;
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-sm);
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border-default);
   background-color: var(--bg-elevated);
   color: var(--text-secondary);
@@ -307,10 +327,10 @@ body {
 }
 
 .fold-progress__track {
-  height: 6px;
-  background-color: var(--bg-canvas);
+  height: 8px;
+  background-color: var(--bg-elevated);
   border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   overflow: hidden;
 }
 
@@ -733,14 +753,16 @@ input[type="checkbox"]:focus-visible {
   align-items: flex-start;
   justify-content: center;
   gap: var(--space-3);
-  min-height: 168px;
+  min-height: 184px;
   padding: var(--space-6);
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--radius-md);
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
   background-color: var(--bg-surface);
+  box-shadow: var(--shadow-card);
   transition:
     border-color var(--duration-fast) var(--ease-out),
-    background-color var(--duration-fast) var(--ease-out);
+    background-color var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-out);
 }
 
 .fold-dropzone--active {
@@ -1127,13 +1149,15 @@ input[type="checkbox"]:focus-visible {
   left: 50%;
   transform: translateX(-50%);
   width: 100%;
-  max-width: 960px;
+  max-width: 840px;
   z-index: 20;
   display: flex;
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom));
-  background-color: var(--bg-surface);
+  background-color: var(--bg-glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border-top: 1px solid var(--border-default);
 }
 
