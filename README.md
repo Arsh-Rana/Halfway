@@ -42,8 +42,10 @@ Standard archivers require up to **2× disk space**: unpacking a 10 GB archive n
 | Hardened journal (per-record CRC32, sequence #, `.bak` mirror, self-heal) | **Done** | Corruption & torn-write tests + real disk test |
 | Filesystem Space-saver probe (4 MiB write+truncate reclaim check) | **Done** | Local NTFS test + CoW mock fallback test |
 | Differential tests (Fold vs `libarchive`/`bsdtar`, Python `zipfile`, `7z`) | **Done** | Cross-tool SHA-256 tree comparison |
-| Reverse in-place ZIP extraction (Stored, Deflate, UTF-8) | **Done** | `FakeWorld` + real disk + differential tests |
-| ZIP64 parsing & writing (>4 GiB / >65k entries) | **Scaffold** | Implemented; no >4 GiB test yet |
+| Reverse in-place ZIP extraction (Stored, Deflate, UTF-8, bit-3 Data Descriptors) | **Done** | `FakeWorld` + real disk + differential tests |
+| ZIP64 extraction (>4 GiB offset, EOCD/Locator/`0x0001` extra field) | **Done** | Sparse >4 GiB virtual `Storage` test |
+| Exact space preflight (`Needs X free, peak Y, saves Z vs normal`) | **Done** | Step-by-step reverse simulation + CLI/UI |
+| Parallel decode + ordered commit, group commit, and rollback lag window | **Done** | `FakeWorld` crash-injection + lag rollback tests |
 | Verify-then-delete ZIP compression + cancel partial index | **Done** | `FakeWorld` + real disk + `proptest` |
 | Crash-injection tests at every I/O op (extract & compress) + resume | **Done** | `FakeWorld` exhaustive op loop |
 | Hostile archive defense (zip-slip, zip bombs, Windows reserved names) | **Done** | Unit tests (tar symlinks rejected; ZIP symlink tests planned) |

@@ -847,3 +847,334 @@ fn test_enforce_probe_disables_space_saver_on_cow_failure() {
     assert_eq!(mode_ok, OperationMode::SpaceSaver);
     assert!(warn_ok.is_none());
 }
+
+#[test]
+fn test_exact_space_preflight_summary() {
+    let f1 = vec![b'A'; 4096];
+    let f2 = vec![b'B'; 8192];
+    let f3 = vec![b'C'; 2048];
+    let zip_bytes = make_test_zip(&[
+        ("f1.bin", &f1, false),
+        ("f2.bin", &f2, false),
+        ("f3.bin", &f3, false),
+    ]);
+    let world = FakeWorld::new(zip_bytes.clone(), None);
+    let report = dry_run_extract(&world.storage, &SafetyPolicy::default()).unwrap();
+
+    assert_eq!(report.archive_bytes, zip_bytes.len() as u64);
+    assert_eq!(report.total_uncompressed, 4096 + 8192 + 2048);
+    assert_eq!(
+        report.peak_bytes_normal,
+        report.archive_bytes + report.total_uncompressed
+    );
+    assert!(report.peak_bytes_space_saver < report.peak_bytes_normal);
+    assert!(report.saves_bytes_vs_normal > 0);
+    assert!(report.preflight_summary.contains("Needs "));
+    assert!(report.preflight_summary.contains("peak "));
+    assert!(report
+        .preflight_summary
+        .contains("versus normal extraction."));
+}
+
+#[test]
+fn test_zip64_extraction_above_4gib_offset() {
+    // Sparse virtual Storage placing a real Deflate entry at offset > 4 GiB (0x1_0000_0100)
+    // to exercise ZIP64 EOCD, ZIP64 Locator, and 0x0001 extra field end-to-end without 4 GiB RAM.
+    struct SparseZip64Storage {
+        base_offset: u64,
+        tail_bytes: Vec<u8>,
+        virtual_len: u64,
+    }
+    impl Storage for SparseZip64Storage {
+        fn len(&self) -> Result<u64, StorageError> {
+            Ok(self.virtual_len)
+        }
+        fn read_at(&self, buf: &mut [u8], offset: u64) -> Result<usize, StorageError> {
+            let mut written = 0usize;
+            if offset < self.base_offset {
+                let zeros = (buf.len()).min((self.base_offset - offset) as usize);
+                buf[..zeros].fill(0);
+                written += zeros;
+            }
+            let cur_off = offset + written as u64;
+            if written < buf.len() && cur_off >= self.base_offset {
+                let rel = (cur_off - self.base_offset) as usize;
+                if rel < self.tail_bytes.len() {
+                    let n = (buf.len() - written).min(self.tail_bytes.len() - rel);
+                    buf[written..written + n].copy_from_slice(&self.tail_bytes[rel..rel + n]);
+                    written += n;
+                }
+            }
+            Ok(written)
+        }
+        fn write_at(&mut self, _buf: &[u8], _offset: u64) -> Result<usize, StorageError> {
+            Ok(0)
+        }
+        fn truncate(&mut self, len: u64) -> Result<(), StorageError> {
+            self.virtual_len = len;
+            Ok(())
+        }
+        fn sync(&mut self) -> Result<(), StorageError> {
+            Ok(())
+        }
+    }
+
+    let base_offset: u64 = 0x1_0000_0100; // > 4 GiB!
+    let data = b"Real ZIP64 deflated payload beyond 4 GiB boundary!".repeat(5);
+    let crc = compute_crc32(&data);
+    let compressed = encode_deflate(&data, 6).unwrap();
+    let local =
+        build_local_header_and_payload("big64/file.txt", 8, crc, &compressed, data.len() as u64);
+
+    let cd_offset = base_offset + local.len() as u64;
+    let cd = build_central_directory_and_eocd(
+        &[engine::zip::ZipEntryBuildInfo {
+            name: "big64/file.txt".into(),
+            compression_method: 8,
+            crc32: crc,
+            compressed_size: compressed.len() as u64,
+            uncompressed_size: data.len() as u64,
+            local_header_offset: base_offset,
+        }],
+        cd_offset,
+    );
+
+    let mut tail_bytes = Vec::new();
+    tail_bytes.extend_from_slice(&local);
+    tail_bytes.extend_from_slice(&cd);
+    let total_virtual = base_offset + tail_bytes.len() as u64;
+
+    let mut storage = SparseZip64Storage {
+        base_offset,
+        tail_bytes,
+        virtual_len: total_virtual,
+    };
+
+    let entries = parse_central_directory(&storage).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].header_offset, base_offset);
+
+    let mut world = FakeWorld::new(Vec::new(), None);
+    let sum = extract_zip(
+        &mut storage,
+        &mut world.output,
+        &mut world.journal,
+        OperationMode::SpaceSaver,
+        &SafetyPolicy::default(),
+        None,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(sum.extracted_count, 1);
+    assert_eq!(storage.len().unwrap(), 0);
+    assert_eq!(
+        world.output.read_file(Path::new("big64/file.txt")).unwrap(),
+        data
+    );
+}
+
+#[test]
+fn test_zip_bit3_data_descriptor_entries() {
+    // Build a ZIP where the Local File Header has bit 3 set and zeroed CRC/sizes (streaming zip)
+    let payload_data = b"Streamed entry with bit 3 data descriptor!".to_vec();
+    let crc = compute_crc32(&payload_data);
+    let deflated = encode_deflate(&payload_data, 6).unwrap();
+
+    let mut archive = Vec::new();
+    let lfh_offset = 0u64;
+    let name = b"streamed.txt";
+    archive.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+    archive.extend_from_slice(&20u16.to_le_bytes());
+    archive.extend_from_slice(&(1u16 << 3).to_le_bytes()); // Bit 3 Data Descriptor flag!
+    archive.extend_from_slice(&8u16.to_le_bytes()); // Deflate
+    archive.extend_from_slice(&0u16.to_le_bytes());
+    archive.extend_from_slice(&0x5421u16.to_le_bytes());
+    archive.extend_from_slice(&0u32.to_le_bytes()); // CRC zeroed in LFH
+    archive.extend_from_slice(&0u32.to_le_bytes()); // comp zeroed in LFH
+    archive.extend_from_slice(&0u32.to_le_bytes()); // uncomp zeroed in LFH
+    archive.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    archive.extend_from_slice(&0u16.to_le_bytes());
+    archive.extend_from_slice(name);
+    archive.extend_from_slice(&deflated);
+    // Append Data Descriptor (PK\x07\x08 + crc + comp + uncomp)
+    archive.extend_from_slice(&0x0807_4b50u32.to_le_bytes());
+    archive.extend_from_slice(&crc.to_le_bytes());
+    archive.extend_from_slice(&(deflated.len() as u32).to_le_bytes());
+    archive.extend_from_slice(&(payload_data.len() as u32).to_le_bytes());
+
+    let cd_offset = archive.len() as u64;
+    let cd = build_central_directory_and_eocd(
+        &[engine::zip::ZipEntryBuildInfo {
+            name: "streamed.txt".into(),
+            compression_method: 8,
+            crc32: crc,
+            compressed_size: deflated.len() as u64,
+            uncompressed_size: payload_data.len() as u64,
+            local_header_offset: lfh_offset,
+        }],
+        cd_offset,
+    );
+    archive.extend_from_slice(&cd);
+
+    let mut world = FakeWorld::new(archive, None);
+    let sum = extract_zip(
+        &mut world.storage,
+        &mut world.output,
+        &mut world.journal,
+        OperationMode::SpaceSaver,
+        &SafetyPolicy::default(),
+        None,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(sum.extracted_count, 1);
+    assert_eq!(world.storage.len().unwrap(), 0);
+    assert_eq!(
+        world.output.read_file(Path::new("streamed.txt")).unwrap(),
+        payload_data
+    );
+}
+
+#[test]
+fn test_parallel_decode_group_commit_and_crash_recovery() {
+    let entries_data: Vec<(String, Vec<u8>)> = (0..10)
+        .map(|i| {
+            (
+                format!("file_{}.txt", i),
+                format!("Repeated compressible content for entry {}!", i)
+                    .repeat(20)
+                    .into_bytes(),
+            )
+        })
+        .collect();
+    let refs: Vec<(&str, &[u8], bool)> = entries_data
+        .iter()
+        .map(|(n, d)| (n.as_str(), d.as_slice(), true))
+        .collect();
+    let zip_bytes = make_test_zip(&refs);
+
+    let opts = engine::ExtractOptions {
+        mode: OperationMode::SpaceSaver,
+        policy: SafetyPolicy::default(),
+        enable_dedup: false,
+        group_commit_bytes: 4096, // Group commit every 4 KB
+        lag_window_entries: 0,
+        parallel_decode_batch: 4, // 4-way parallel decode, ordered commit
+    };
+
+    let mut baseline = FakeWorld::new(zip_bytes.clone(), None);
+    let sum = engine::extract_zip_with_options(
+        &mut baseline.storage,
+        &mut baseline.output,
+        &mut baseline.journal,
+        &opts,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let total_ops = baseline.controller.total_ops();
+    assert_eq!(sum.extracted_count, 10);
+    assert_eq!(baseline.storage.len().unwrap(), 0);
+    for (name, data) in &entries_data {
+        assert_eq!(&baseline.output.read_file(Path::new(name)).unwrap(), data);
+    }
+
+    // Crash at every op with parallel decode + group commit enabled
+    for crash_at in 0..total_ops {
+        let mut w = FakeWorld::new(zip_bytes.clone(), Some(crash_at));
+        let res = engine::extract_zip_with_options(
+            &mut w.storage,
+            &mut w.output,
+            &mut w.journal,
+            &opts,
+            None,
+            None,
+            None,
+        );
+        assert!(res.is_err());
+
+        let mut rec = w.resume_after_crash(None);
+        match inspect_recovery_state(&rec.journal).unwrap() {
+            RecoveryState::Fresh => {
+                engine::extract_zip_with_options(
+                    &mut rec.storage,
+                    &mut rec.output,
+                    &mut rec.journal,
+                    &opts,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+            }
+            RecoveryState::InProgress { .. } | RecoveryState::Finished => {
+                resume_extract_zip(
+                    &mut rec.storage,
+                    &mut rec.output,
+                    &mut rec.journal,
+                    OperationMode::SpaceSaver,
+                    &SafetyPolicy::default(),
+                    false,
+                    None,
+                    None,
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(rec.storage.len().unwrap(), 0);
+        for (name, data) in &entries_data {
+            assert_eq!(&rec.output.read_file(Path::new(name)).unwrap(), data);
+        }
+    }
+}
+
+#[test]
+fn test_lag_window_rolls_back_bad_entry_without_truncating() {
+    let mut zip_bytes = make_test_zip(&[
+        ("e0.txt", b"Entry zero stays intact", false),
+        ("e1_corrupt.txt", b"Entry one will be corrupted", false),
+        ("e2.txt", b"Entry two in lag window", false),
+        ("e3.txt", b"Entry three in lag window", false),
+    ]);
+    // Corrupt e1_corrupt.txt payload so decoding fails on the 3rd entry in descending order!
+    let pos = zip_bytes
+        .windows(27)
+        .position(|w| w == b"Entry one will be corrupted")
+        .unwrap();
+    zip_bytes[pos] = b'X';
+    let original_len = zip_bytes.len() as u64;
+
+    let opts = engine::ExtractOptions {
+        mode: OperationMode::SpaceSaver,
+        policy: SafetyPolicy::default(),
+        enable_dedup: false,
+        group_commit_bytes: 0,
+        lag_window_entries: 2, // Keep e3 & e2 un-truncated until e1 verifies!
+        parallel_decode_batch: 1,
+    };
+
+    let mut world = FakeWorld::new(zip_bytes, None);
+    let err = engine::extract_zip_with_options(
+        &mut world.storage,
+        &mut world.output,
+        &mut world.journal,
+        &opts,
+        None,
+        None,
+        None,
+    );
+    assert!(matches!(
+        err,
+        Err(EngineError::Storage(StorageError::CrcMismatch { .. }))
+    ));
+    // Because e3 and e2 were inside the 2-entry lag window, archive was NEVER truncated!
+    assert_eq!(world.storage.len().unwrap(), original_len);
+    // And lag-window files were rolled back cleanly!
+    assert!(!world.output.file_exists(Path::new("e3.txt")));
+    assert!(!world.output.file_exists(Path::new("e2.txt")));
+}

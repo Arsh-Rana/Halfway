@@ -62,7 +62,9 @@ export default function App() {
       });
       store.setRecoveryState(rec);
       store.setStatusMessage(
-        `Detected ${overview.format} (${overview.entries.length} entries) — ${overview.capabilities.notes}`
+        overview.dry_run
+          ? `${overview.dry_run.preflight_summary} (${overview.format}, ${overview.entries.length} entries)`
+          : `Detected ${overview.format} (${overview.entries.length} entries) — ${overview.capabilities.notes}`
       );
     } catch (err) {
       store.setStatusMessage(`Inspect error: ${String(err)}`);

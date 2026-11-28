@@ -1,10 +1,13 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use storage::{Journal, JournalEntryMeta, JournalRecord, Output, Storage};
 
 use crate::error::EngineError;
-use crate::modes::{DryRunReport, ExtractSummary, OperationMode, ProgressEvent, RecoveryState};
+use crate::modes::{
+    format_human_bytes, DryRunReport, ExtractOptions, ExtractSummary, OperationMode, ProgressEvent,
+    RecoveryState,
+};
 use crate::safety::{
     check_zip_bomb, compute_crc32, compute_sha256, is_directory_entry, validate_entry_path_or_dir,
     SafetyPolicy,
@@ -57,7 +60,7 @@ pub fn inspect_recovery_state(journal: &dyn Journal) -> Result<RecoveryState, En
 
 pub fn dry_run_extract(
     storage: &dyn Storage,
-    policy: &SafetyPolicy,
+    _policy: &SafetyPolicy,
 ) -> Result<DryRunReport, EngineError> {
     let entries = parse_central_directory(storage)?;
     let archive_len = storage.len()?;
@@ -73,20 +76,50 @@ pub fn dry_run_extract(
         total_compressed = total_compressed.saturating_add(e.compressed_size);
     }
 
-    let _ = policy;
-    let max_entry_uncomp = entries
-        .iter()
-        .map(|e| e.uncompressed_size)
-        .max()
-        .unwrap_or(0);
+    // Exact step-by-step reverse truncation simulation
+    let mut sorted = entries.clone();
+    sorted.sort_by_key(|a| std::cmp::Reverse(a.header_offset));
+
+    let mut extracted_so_far = 0u64;
+    let mut cur_archive_len = archive_len;
+    let mut peak_space_saver = archive_len;
+
+    for e in &sorted {
+        // Peak while writing `<name>.part` before archive truncation
+        let in_flight = extracted_so_far
+            .saturating_add(cur_archive_len)
+            .saturating_add(e.uncompressed_size);
+        peak_space_saver = peak_space_saver.max(in_flight);
+
+        extracted_so_far = extracted_so_far.saturating_add(e.uncompressed_size);
+        cur_archive_len = cur_archive_len.min(e.header_offset);
+        peak_space_saver = peak_space_saver.max(extracted_so_far.saturating_add(cur_archive_len));
+    }
+
+    let peak_normal = archive_len.saturating_add(total_uncompressed);
+    let needs_extra_free = peak_space_saver.saturating_sub(archive_len);
+    let saves_vs_normal = peak_normal.saturating_sub(peak_space_saver);
+
+    let preflight_summary = format!(
+        "Needs {} free, peak {}, saves {} versus normal extraction.",
+        format_human_bytes(needs_extra_free),
+        format_human_bytes(peak_space_saver),
+        format_human_bytes(saves_vs_normal),
+    );
 
     Ok(DryRunReport {
         file_count: entries.len(),
+        archive_bytes: archive_len,
         total_uncompressed,
         total_compressed,
         unsafe_paths,
-        space_needed_safe: archive_len + total_uncompressed,
-        space_needed_space_saver: archive_len.max(total_uncompressed) + max_entry_uncomp,
+        space_needed_safe: peak_normal,
+        space_needed_space_saver: peak_space_saver,
+        needs_extra_free_bytes: needs_extra_free,
+        peak_bytes_space_saver: peak_space_saver,
+        peak_bytes_normal: peak_normal,
+        saves_bytes_vs_normal: saves_vs_normal,
+        preflight_summary,
     })
 }
 
@@ -144,6 +177,34 @@ pub fn extract_zip(
     selected_indices: Option<&HashSet<usize>>,
     enable_dedup: bool,
     cancel_flag: Option<&AtomicBool>,
+    progress_cb: Option<&mut dyn FnMut(ProgressEvent)>,
+) -> Result<ExtractSummary, EngineError> {
+    let opts = ExtractOptions {
+        mode,
+        policy: policy.clone(),
+        enable_dedup,
+        group_commit_bytes: 0,
+        lag_window_entries: 0,
+        parallel_decode_batch: 1,
+    };
+    extract_zip_with_options(
+        storage,
+        output,
+        journal,
+        &opts,
+        selected_indices,
+        cancel_flag,
+        progress_cb,
+    )
+}
+
+pub fn extract_zip_with_options(
+    storage: &mut dyn Storage,
+    output: &mut dyn Output,
+    journal: &mut dyn Journal,
+    opts: &ExtractOptions,
+    selected_indices: Option<&HashSet<usize>>,
+    cancel_flag: Option<&AtomicBool>,
     mut progress_cb: Option<&mut dyn FnMut(ProgressEvent)>,
 ) -> Result<ExtractSummary, EngineError> {
     let entries = parse_central_directory(storage)?;
@@ -155,7 +216,7 @@ pub fn extract_zip(
         validate_entry_path_or_dir(&e.name)?;
         total_uncompressed = total_uncompressed.saturating_add(e.uncompressed_size);
         check_zip_bomb(
-            policy,
+            &opts.policy,
             idx + 1,
             total_uncompressed,
             e.compressed_size,
@@ -163,7 +224,7 @@ pub fn extract_zip(
         )?;
     }
 
-    if mode == OperationMode::SpaceSaver {
+    if opts.mode == OperationMode::SpaceSaver {
         journal.clear()?;
         journal.append(&JournalRecord::ExtractHeader {
             original_archive_len: original_len,
@@ -176,13 +237,11 @@ pub fn extract_zip(
         storage,
         output,
         journal,
-        mode,
-        policy,
+        opts,
         entries,
         original_len,
         HashSet::new(),
         selected_indices,
-        enable_dedup,
         cancel_flag,
         &mut progress_cb,
     )
@@ -258,20 +317,140 @@ pub fn resume_extract_zip(
         }
     }
 
+    let opts = ExtractOptions {
+        mode,
+        policy: policy.clone(),
+        enable_dedup,
+        group_commit_bytes: 0,
+        lag_window_entries: 0,
+        parallel_decode_batch: 1,
+    };
+
     run_extract_loop(
         storage,
         output,
         journal,
-        mode,
-        policy,
+        &opts,
         entries,
         original_len,
         done_set,
         None,
-        enable_dedup,
         cancel_flag,
         &mut progress_cb,
     )
+}
+
+struct ReadEntryRaw<'a> {
+    entry: &'a JournalEntryMeta,
+    clean_path: PathBuf,
+    is_dir: bool,
+    raw: Vec<u8>,
+}
+
+struct DecodedEntry<'a> {
+    entry: &'a JournalEntryMeta,
+    clean_path: PathBuf,
+    is_dir: bool,
+    decoded: Vec<u8>,
+    sha256: [u8; 32],
+}
+
+struct PendingCommit {
+    entry_index: usize,
+    name: String,
+    clean_path: PathBuf,
+    is_dir: bool,
+    header_offset: u64,
+    uncompressed_size: u64,
+    can_truncate_tail: bool,
+}
+
+fn decode_and_verify_entry<'a>(
+    item: ReadEntryRaw<'a>,
+    max_total_size: u64,
+) -> Result<DecodedEntry<'a>, EngineError> {
+    if item.is_dir || is_directory_entry(&item.entry.name) {
+        return Ok(DecodedEntry {
+            entry: item.entry,
+            clean_path: item.clean_path,
+            is_dir: true,
+            decoded: Vec::new(),
+            sha256: [0u8; 32],
+        });
+    }
+
+    let decoded = decode_entry_payload(
+        &item.raw,
+        item.entry.compression_method,
+        item.entry.uncompressed_size,
+        max_total_size,
+    )?;
+
+    let actual_crc = compute_crc32(&decoded);
+    if actual_crc != item.entry.crc32 {
+        return Err(EngineError::Storage(storage::StorageError::CrcMismatch {
+            expected_crc: item.entry.crc32,
+            actual_crc,
+        }));
+    }
+
+    let sha256 = compute_sha256(&decoded);
+    Ok(DecodedEntry {
+        entry: item.entry,
+        clean_path: item.clean_path,
+        is_dir: false,
+        decoded,
+        sha256,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flush_graduated_commits(
+    graduated: Vec<PendingCommit>,
+    storage: &mut dyn Storage,
+    journal: &mut dyn Journal,
+    contiguous_tail_offset: &mut u64,
+) -> Result<(), EngineError> {
+    if graduated.is_empty() {
+        return Ok(());
+    }
+
+    let mut min_truncate: Option<u64> = None;
+    for item in &graduated {
+        let trunc_target = if item.can_truncate_tail {
+            item.header_offset
+        } else {
+            *contiguous_tail_offset
+        };
+        journal.append(&JournalRecord::ExtractDone {
+            entry_index: item.entry_index,
+            name: item.name.clone(),
+            offset: item.header_offset,
+            truncated_to: trunc_target,
+        })?;
+        if item.can_truncate_tail {
+            min_truncate = Some(match min_truncate {
+                Some(prev) => prev.min(item.header_offset),
+                None => item.header_offset,
+            });
+        }
+    }
+
+    if let Some(target) = min_truncate {
+        storage.truncate(target)?;
+        storage.sync()?;
+        *contiguous_tail_offset = target;
+    }
+
+    Ok(())
+}
+
+fn rollback_lag_window(lag_queue: &mut VecDeque<PendingCommit>, output: &mut dyn Output) {
+    while let Some(item) = lag_queue.pop_back() {
+        if !item.is_dir {
+            let _ = output.delete_file(&item.clean_path);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -279,17 +458,14 @@ fn run_extract_loop(
     storage: &mut dyn Storage,
     output: &mut dyn Output,
     journal: &mut dyn Journal,
-    mode: OperationMode,
-    policy: &SafetyPolicy,
+    opts: &ExtractOptions,
     entries: Vec<JournalEntryMeta>,
     original_len: u64,
     mut done_set: HashSet<usize>,
     selected_indices: Option<&HashSet<usize>>,
-    enable_dedup: bool,
     cancel_flag: Option<&AtomicBool>,
     progress_cb: &mut Option<&mut dyn FnMut(ProgressEvent)>,
 ) -> Result<ExtractSummary, EngineError> {
-    // Sort entries by header_offset descending (reverse order)
     let mut sorted = entries.clone();
     sorted.sort_by_key(|a| std::cmp::Reverse(a.header_offset));
 
@@ -304,133 +480,216 @@ fn run_extract_loop(
     let mut duplicates_linked = 0usize;
     let mut seen_hashes: HashMap<[u8; 32], PathBuf> = HashMap::new();
 
-    // Track which entries are still remaining in the archive (not extracted/truncated)
-    // Used when cancelling or doing selective extraction to rewrite a valid Central Directory.
     let mut contiguous_tail_offset = storage.len()?;
     let mut can_truncate_tail = true;
 
-    for entry in &sorted {
-        if done_set.contains(&entry.index) {
-            if entry.header_offset < contiguous_tail_offset {
-                contiguous_tail_offset = entry.header_offset;
-            }
-            continue;
-        }
+    let mut lag_queue: VecDeque<PendingCommit> = VecDeque::new();
+    let mut ready_to_commit: Vec<PendingCommit> = Vec::new();
+    let mut unflushed_bytes = 0u64;
 
-        if !target_indices.contains(&entry.index) {
-            // Selective extraction skipped this entry; we cannot truncate before its end
-            can_truncate_tail = false;
-            continue;
-        }
+    let batch_limit = opts.parallel_decode_batch.max(1);
+    let mut cursor = 0usize;
 
-        if let Some(flag) = cancel_flag {
-            if flag.load(Ordering::Relaxed) {
-                if mode == OperationMode::SpaceSaver {
-                    rewrite_remaining_central_directory(storage, &entries, &done_set)?;
+    while cursor < sorted.len() {
+        // Advance past DONE and unselected entries first
+        let mut batch_raw: Vec<ReadEntryRaw> = Vec::with_capacity(batch_limit);
+        let mut batch_can_truncate: Vec<bool> = Vec::with_capacity(batch_limit);
+
+        while cursor < sorted.len() && batch_raw.len() < batch_limit {
+            let entry = &sorted[cursor];
+            cursor += 1;
+
+            if done_set.contains(&entry.index) {
+                if entry.header_offset < contiguous_tail_offset {
+                    contiguous_tail_offset = entry.header_offset;
                 }
-                let cur_len = storage.len()?;
-                return Ok(ExtractSummary {
-                    extracted_count,
-                    total_entries: entries.len(),
-                    bytes_extracted,
+                continue;
+            }
+
+            if !target_indices.contains(&entry.index) {
+                can_truncate_tail = false;
+                continue;
+            }
+
+            if let Some(flag) = cancel_flag {
+                if flag.load(Ordering::Relaxed) {
+                    if opts.mode == OperationMode::SpaceSaver {
+                        // Commit everything safely extracted so far before rewriting CD
+                        while let Some(item) = lag_queue.pop_front() {
+                            ready_to_commit.push(item);
+                        }
+                        flush_graduated_commits(
+                            std::mem::take(&mut ready_to_commit),
+                            storage,
+                            journal,
+                            &mut contiguous_tail_offset,
+                        )?;
+                        rewrite_remaining_central_directory(storage, &entries, &done_set)?;
+                    }
+                    let cur_len = storage.len()?;
+                    return Ok(ExtractSummary {
+                        extracted_count,
+                        total_entries: entries.len(),
+                        bytes_extracted,
+                        bytes_freed: original_len.saturating_sub(cur_len),
+                        cancelled: true,
+                        duplicates_linked,
+                    });
+                }
+            }
+
+            let (clean_path, is_dir) = validate_entry_path_or_dir(&entry.name)?;
+            let raw = if !is_dir && !is_directory_entry(&entry.name) {
+                let data_off = resolve_local_data_offset(storage, entry.header_offset)?;
+                let mut buf = vec![0u8; entry.compressed_size as usize];
+                let read_n = storage.read_at(&mut buf, data_off)?;
+                if read_n < buf.len() {
+                    if opts.mode == OperationMode::SpaceSaver {
+                        rollback_lag_window(&mut lag_queue, output);
+                    }
+                    return Err(EngineError::InvalidArchive(format!(
+                        "Truncated data for entry {}",
+                        entry.name
+                    )));
+                }
+                buf
+            } else {
+                Vec::new()
+            };
+
+            batch_raw.push(ReadEntryRaw {
+                entry,
+                clean_path,
+                is_dir,
+                raw,
+            });
+            batch_can_truncate.push(can_truncate_tail);
+        }
+
+        if batch_raw.is_empty() {
+            continue;
+        }
+
+        // Parallel decode when batch > 1, otherwise single-threaded inline decode
+        let max_total = opts.policy.max_total_size;
+        let decoded_results: Vec<Result<DecodedEntry, EngineError>> = if batch_raw.len() > 1 {
+            std::thread::scope(|s| {
+                let handles: Vec<_> = batch_raw
+                    .into_iter()
+                    .map(|item| s.spawn(move || decode_and_verify_entry(item, max_total)))
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            })
+        } else {
+            batch_raw
+                .into_iter()
+                .map(|item| decode_and_verify_entry(item, max_total))
+                .collect()
+        };
+
+        // Ordered commit strictly in descending offset order
+        for (res, entry_can_truncate) in decoded_results.into_iter().zip(batch_can_truncate) {
+            let dec = match res {
+                Ok(d) => d,
+                Err(e) => {
+                    if opts.mode == OperationMode::SpaceSaver {
+                        rollback_lag_window(&mut lag_queue, output);
+                    }
+                    return Err(e);
+                }
+            };
+
+            if !dec.is_dir {
+                let mut linked = false;
+                if opts.enable_dedup {
+                    if let Some(existing_path) = seen_hashes.get(&dec.sha256) {
+                        if output.file_exists(existing_path)
+                            && output.hard_link(existing_path, &dec.clean_path).is_ok()
+                        {
+                            linked = true;
+                            duplicates_linked += 1;
+                        }
+                    }
+                }
+
+                if !linked {
+                    output.write_file_atomic(
+                        &dec.clean_path,
+                        &dec.decoded,
+                        dec.entry.crc32,
+                        Some(&dec.sha256),
+                    )?;
+                    if opts.enable_dedup {
+                        seen_hashes
+                            .entry(dec.sha256)
+                            .or_insert_with(|| dec.clean_path.clone());
+                    }
+                }
+
+                bytes_extracted = bytes_extracted.saturating_add(dec.decoded.len() as u64);
+            }
+
+            extracted_count += 1;
+            done_set.insert(dec.entry.index);
+
+            if opts.mode == OperationMode::SpaceSaver {
+                lag_queue.push_back(PendingCommit {
+                    entry_index: dec.entry.index,
+                    name: dec.entry.name.clone(),
+                    clean_path: dec.clean_path,
+                    is_dir: dec.is_dir,
+                    header_offset: dec.entry.header_offset,
+                    uncompressed_size: dec.entry.uncompressed_size,
+                    can_truncate_tail: entry_can_truncate,
+                });
+
+                // Graduate entries past the lag window
+                while lag_queue.len() > opts.lag_window_entries {
+                    if let Some(grad) = lag_queue.pop_front() {
+                        unflushed_bytes = unflushed_bytes.saturating_add(grad.uncompressed_size);
+                        ready_to_commit.push(grad);
+                    }
+                }
+
+                // Group commit: flush journal + truncate only when byte threshold reached
+                if !ready_to_commit.is_empty() && unflushed_bytes >= opts.group_commit_bytes {
+                    flush_graduated_commits(
+                        std::mem::take(&mut ready_to_commit),
+                        storage,
+                        journal,
+                        &mut contiguous_tail_offset,
+                    )?;
+                    unflushed_bytes = 0;
+                }
+            }
+
+            if let Some(cb) = progress_cb.as_deref_mut() {
+                let cur_len = storage.len().unwrap_or(0);
+                cb(ProgressEvent {
+                    done: extracted_count,
+                    total: total_targets,
                     bytes_freed: original_len.saturating_sub(cur_len),
-                    cancelled: true,
-                    duplicates_linked,
+                    bytes_remaining: cur_len,
+                    current_file: dec.entry.name.clone(),
                 });
             }
         }
-
-        let (clean_path, is_dir) = validate_entry_path_or_dir(&entry.name)?;
-        if !is_dir && !is_directory_entry(&entry.name) {
-            let data_off = resolve_local_data_offset(storage, entry.header_offset)?;
-            let mut raw = vec![0u8; entry.compressed_size as usize];
-            let read_n = storage.read_at(&mut raw, data_off)?;
-            if read_n < raw.len() {
-                return Err(EngineError::InvalidArchive(format!(
-                    "Truncated data for entry {}",
-                    entry.name
-                )));
-            }
-
-            let decoded = decode_entry_payload(
-                &raw,
-                entry.compression_method,
-                entry.uncompressed_size,
-                policy.max_total_size,
-            )?;
-
-            let actual_crc = compute_crc32(&decoded);
-            if actual_crc != entry.crc32 {
-                return Err(EngineError::Storage(storage::StorageError::CrcMismatch {
-                    expected_crc: entry.crc32,
-                    actual_crc,
-                }));
-            }
-
-            let sha = compute_sha256(&decoded);
-
-            let mut linked = false;
-            if enable_dedup {
-                if let Some(existing_path) = seen_hashes.get(&sha) {
-                    if output.file_exists(existing_path)
-                        && output.hard_link(existing_path, &clean_path).is_ok()
-                    {
-                        linked = true;
-                        duplicates_linked += 1;
-                    }
-                }
-            }
-
-            if !linked {
-                output.write_file_atomic(&clean_path, &decoded, entry.crc32, Some(&sha))?;
-                if enable_dedup {
-                    seen_hashes.entry(sha).or_insert_with(|| clean_path.clone());
-                }
-            }
-
-            bytes_extracted = bytes_extracted.saturating_add(decoded.len() as u64);
-        }
-
-        extracted_count += 1;
-        done_set.insert(entry.index);
-
-        if mode == OperationMode::SpaceSaver {
-            let new_truncate_target = if can_truncate_tail {
-                entry.header_offset
-            } else {
-                contiguous_tail_offset
-            };
-
-            journal.append(&JournalRecord::ExtractDone {
-                entry_index: entry.index,
-                name: entry.name.clone(),
-                offset: entry.header_offset,
-                truncated_to: new_truncate_target,
-            })?;
-
-            // Truncate is ALWAYS the last step for an entry!
-            if can_truncate_tail {
-                storage.truncate(entry.header_offset)?;
-                storage.sync()?;
-                contiguous_tail_offset = entry.header_offset;
-            }
-        }
-
-        if let Some(cb) = progress_cb.as_deref_mut() {
-            let cur_len = storage.len().unwrap_or(0);
-            cb(ProgressEvent {
-                done: extracted_count,
-                total: total_targets,
-                bytes_freed: original_len.saturating_sub(cur_len),
-                bytes_remaining: cur_len,
-                current_file: entry.name.clone(),
-            });
-        }
     }
 
-    match mode {
+    match opts.mode {
         OperationMode::Safe => {}
         OperationMode::SpaceSaver => {
+            // Drain remaining lag window & pending group commits cleanly
+            while let Some(item) = lag_queue.pop_front() {
+                ready_to_commit.push(item);
+            }
+            flush_graduated_commits(
+                std::mem::take(&mut ready_to_commit),
+                storage,
+                journal,
+                &mut contiguous_tail_offset,
+            )?;
+
             if selected_indices.is_some() && done_set.len() < entries.len() {
                 rewrite_remaining_central_directory(storage, &entries, &done_set)?;
             } else {
@@ -440,7 +699,6 @@ fn run_extract_loop(
             journal.append(&JournalRecord::Finished)?;
         }
         OperationMode::MoveOnFinish => {
-            // Only remove archive content after all entries are extracted and verified
             storage.truncate(0)?;
             storage.sync()?;
         }
