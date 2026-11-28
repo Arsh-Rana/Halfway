@@ -6,13 +6,13 @@
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 [![Rust](https://img.shields.io/badge/rust-1.80%2B-orange.svg)](https://www.rust-lang.org/)
 
-> **Status: early.** The core Rust crates (`fold-storage`, `fold-engine`, `fold-worker`, `fold-cli`) have 36 passing tests covering reverse ZIP extraction, verify-then-delete ZIP compression, native `.fold` (seekable Zstd + Reed-Solomon + AES-256-GCM), `.tar.gz`, Windows MotW propagation, nested preview, differential checks, and `FakeWorld` crash-injection loops. Real OS hole-punching (`FSCTL_SET_ZERO_DATA` / `fallocate`), the Tauri 2 desktop bundle, Android SAF/ForegroundService, and external C/C++ workers (`7z`, `rar`, `cab`, etc.) are scaffolds or untested on real hardware.
+> **Status: alpha on Windows desktop; scaffold on Android & worker formats.** The core Rust crates (`fold-storage`, `fold-engine`, `fold-worker`, `fold-cli`) pass all 41 workspace tests plus 1 `src-tauri` command-layer end-to-end test, covering reverse ZIP extraction, verify-then-delete ZIP compression, native `.fold`, `.tar.gz`, Windows MotW propagation, nested preview, differential checks, and `FakeWorld` crash-injection loops. Desktop packaging (`cargo tauri build`) is verified on Windows 11 x64 (`Fold_0.1.0_x64-setup.exe`, unsigned); Android (`fold-api34` emulator, `9/9` instrumented tests) has not run on physical Android hardware yet, and external C/C++ worker decoders (`7z`, `rar`, `cab`, etc.) remain unlinked.
 
 ## Why Fold Exists
 
-Standard archivers require up to **2× disk space**: unpacking a 10 GB archive needs 10 GB more free space before you can delete the archive, and packing a 10 GB folder needs another 10 GB before you can delete the originals. Fold frees space incrementally during both operations using a crash-safe, checksummed redundant journal.
+Standard archivers require extra disk headroom up to the full extracted or compressed copy: unpacking an archive leaves both the archive and all extracted files on disk until you delete the archive, and packing a folder keeps both copies until the archive finishes. Fold frees space incrementally during both operations using a crash-safe, checksummed redundant journal, trading per-entry `fsync` time for bounded peak disk overhead.
 
-![Fold vs Normal Extraction Disk Usage](docs/assets/demo.gif)
+![Fold vs Standard Extract Disk Usage (64 MB and 2.00 GB Measured at 50 ms)](docs/assets/benchmark_disk_usage.png)
 
 ## Mobile UI (360–412 px, One-Handed)
 
@@ -25,15 +25,18 @@ Standard archivers require up to **2× disk space**: unpacking a 10 GB archive n
 | Done | ![Done 360px](docs/assets/mobile/done-360.png) | ![Done 412px](docs/assets/mobile/done-412.png) |
 | Settings | ![Settings 360px](docs/assets/mobile/settings-360.png) | ![Settings 412px](docs/assets/mobile/settings-412.png) |
 
-### Early Benchmark (64 MB Mixed Dataset -> 32.04 MB ZIP)
+### Measured Benchmark (50 ms Polling, NVMe SSD)
 
-| Operation | Tool / Mode | Time | Peak Disk Used | Extra Disk Over Dataset |
-|---|---|---:|---:|---:|
-| Compress | **Fold (`--space-saver`)** | `1.20 s` | **64.01 MB** | **+0.01 MB** |
-| Extract | **Fold (`--space-saver --fast`)** | `0.23 s` | **68.02 MB** | `+4.02 MB` |
-| Extract | Normal (`bsdtar` / `libarchive`) | `0.07 s` | `96.04 MB` | `+32.04 MB` |
+| Workload | Operation | Tool / Mode | Time | Peak Disk Used | Extra Overhead Over Dataset |
+|---|---|---|---:|---:|---:|
+| `64.00 MB` (`8 × 8 MB`) | Compress | **Fold (`--space-saver`)** | `1.27 s` | `64.00 MB` | `+0.00 MB` (`+0.0%`) |
+| `64.00 MB` (`32.04 MB` ZIP) | Extract | **Fold (`--space-saver --fast`)** | `0.26 s` | `72.02 MB` | `+8.02 MB` (`+12.5%`) |
+| `64.00 MB` (`32.04 MB` ZIP) | Extract | Normal (`bsdtar` / `libarchive`) | `0.13 s` | `96.04 MB` | `+32.04 MB` (`+50.1%`) |
+| `2,048.00 MB` (`32 × 64 MB`) | Compress | **Fold (`--space-saver`)** | `38.92 s` | `2,080.04 MB` | `+32.04 MB` (`+1.56%`) |
+| `2,048.00 MB` (`1,025.16 MB` ZIP) | Extract | **Fold (`--space-saver --fast`)** | `4.85 s` | `2,080.11 MB` | `+32.11 MB` (`+1.57%`) |
+| `2,048.00 MB` (`1,025.16 MB` ZIP) | Extract | Normal (`bsdtar` / `libarchive`) | `1.22 s` | `3,073.16 MB` | `+1,025.16 MB` (`+50.1%`) |
 
-See [docs/BENCHMARK.md](docs/BENCHMARK.md) and [scripts/benchmark.ps1](scripts/benchmark.ps1).
+See [docs/BENCHMARK.md](docs/BENCHMARK.md) and [scripts/benchmark.ps1](scripts/benchmark.ps1) for methodology and speed/durability trade-offs.
 
 ## How It Works
 
@@ -56,6 +59,12 @@ See [docs/BENCHMARK.md](docs/BENCHMARK.md) and [scripts/benchmark.ps1](scripts/b
 | **Safe** *(default)* | Archive is never modified | Sources are never deleted |
 | **Space-saver** | Archive is truncated/hole-punched as entries are verified | Sources deleted/recycled after verified read-back inside archive |
 | **Move-on-finish** | Archive deleted only after all entries verify | Sources deleted only after whole archive is finalized |
+
+## Architecture
+
+![Fold System Architecture](docs/diagrams/architecture.svg)
+
+Full component, journal state-machine, and crash-recovery diagrams live in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Feature Status
 
@@ -82,8 +91,8 @@ See [docs/BENCHMARK.md](docs/BENCHMARK.md) and [scripts/benchmark.ps1](scripts/b
 | Recycle-bin delete option | **Scaffold** | Moves to `.fold_recycle/` dir; native OS Trash API planned |
 | Magic-bytes format detector, batch queue, low-storage advisor | **Done** | Unit tests |
 | Sandboxed worker IPC protocol & path/network isolation | **Scaffold** | Sandbox policy unit test; external decoders not linked |
-| Tauri 2 + React + TS desktop UI | **Scaffold** | `ui/` builds via `tsc && vite build`; `src-tauri` binary untested |
-| Android SAF FD + ForegroundService + Intents | **Scaffold** | Tested on Android 14 x86_64 emulator (`9/9` `androidTest` + `am kill`/`force-stop` chaos + `360/412 px` phone UI); no real Android device tested yet — see [docs/ANDROID_TEST_PLAN.md](docs/ANDROID_TEST_PLAN.md) |
+| Tauri 2 + React + TS desktop UI | **Alpha** | Tested on Windows 11 x64 (`cargo tauri dev`, NSIS `.exe` + `.msi` clean-profile install & round-trip); macOS/Linux bundles untested — see [docs/INSTALL.md](docs/INSTALL.md) |
+| Android SAF FD + ForegroundService + Intents | **Scaffold** | Tested on Android 14 API 34 `x86_64` emulator (`fold-api34`: `9/9` `androidTest` + `am kill`/`force-stop` chaos + `360/412 px` UI); no real Android device, SD card, USB OTG, or cloud provider tested yet — see [docs/ANDROID_TEST_PLAN.md](docs/ANDROID_TEST_PLAN.md) |
 | External C/C++ parsers (`rar`, `7z`, `tar.zst`, `cab`, `lzh`, `wim`, `dar`) | **Planned** | Policy table defined only |
 | OS Keystore integration (Windows Credential Manager / Android Keystore) | **Planned** | `PasswordStore` trait only |
 
@@ -94,17 +103,13 @@ See [docs/BENCHMARK.md](docs/BENCHMARK.md) and [scripts/benchmark.ps1](scripts/b
 
 ## Install & Usage
 
-### Prebuilt CLI Binaries
-Download the prebuilt `fold` binary from [GitHub Releases](https://github.com/Arsh-Rana/fold/releases).
-
-### Install via Cargo
+### Install CLI or Desktop Build
 ```bash
-# Install directly from GitHub today:
+# Install CLI directly from GitHub:
 cargo install --git https://github.com/Arsh-Rana/fold fold-cli
-
-# Or once published to crates.io:
-cargo install fold-cli
 ```
+
+Windows desktop installers (`Fold_0.1.0_x64-setup.exe` and `.msi`) are built via `cargo tauri build`; see [docs/INSTALL.md](docs/INSTALL.md) for the unsigned SmartScreen prompt details. Tagged prebuilt release archives and `crates.io` publication are pending.
 
 ### Build from Source & Quick Examples
 ```bash
@@ -136,12 +141,14 @@ fold compress ./source_dir archive.fold --space-saver --recovery --password mypa
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md)
+- [Architecture & Diagrams](docs/ARCHITECTURE.md)
+- [Windows Installation & SmartScreen Notice](docs/INSTALL.md)
 - [Design & Threat Model](docs/DESIGN.md)
 - [Benchmarks](docs/BENCHMARK.md)
 - [Format Matrix & Licensing](docs/FORMATS.md)
 - [Testing & Known Gaps](docs/TESTING.md)
 - [Android Setup & Release Signing](docs/ANDROID.md)
+- [Releasing & Keystore Setup](docs/RELEASING.md)
 - [Android Manual Test Plan](docs/ANDROID_TEST_PLAN.md)
 - [Roadmap](docs/ROADMAP.md)
 

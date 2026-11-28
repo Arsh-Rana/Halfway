@@ -9,8 +9,8 @@
 | 5 | More formats: `.tar.gz`, `.tar.zst`, `.7z`, `.rar`, hole punching, sandboxed worker | **In Progress** | `.tar.gz`, format matrix, and worker IPC done; external C/C++ drivers pending |
 | 6 | Recovery & salvage: journal state inspection, resume, stop-and-keep, local header salvage | **Done** | Implemented & tested |
 | 7 | Batch queue & low-storage advisor | **Done** | Implemented & tested |
-| 8 | Password handling: `PasswordStore` trait + OS keystore bindings (Win Cred / Android Keystore) | **Scaffold** | Trait defined; OS FFI & ZIP crypto pending |
-| 9 | Desktop UI (Tauri 2 + React + TS): drag-drop, live meter, virtual browser, theme, modal | **Scaffold** | Compiles cleanly via Vite/TSC; full Tauri bundle untested |
-| 10 | Android build: SAF FD `Storage` impl, ForegroundService, open-with/share intents | **Scaffold** | Kotlin service written; untested on device |
-| 11 | Packaging & CI: GitHub Actions (Windows + Linux tests, installers, APK) | **In Progress** | `ci.yml` written locally; push requires PAT `workflow` scope; installer/APK signing pending |
-| 12 | Benchmark: peak extra disk usage & time vs 7-Zip / WinRAR | **Scaffold** | `scripts/benchmark.ps1` created; full dataset comparison pending |
+| 8 | Password handling: `PasswordStore` trait + OS keystore bindings (Win Cred / Android Keystore) | **Scaffold** | Trait defined; OS FFI & ZIP crypto pending; `.fold` AES-256-GCM uses caller key/passphrase |
+| 9 | Desktop UI (Tauri 2 + React + TS): design system, preflight, space meter, virtual browser | **Alpha (Windows)** | Tested on Windows 11 x64 (`cargo tauri dev`, NSIS `.exe` & `.msi` clean-profile install); macOS/Linux untested |
+| 10 | Android build: SAF FD `Storage` impl, `ForegroundService`, mobile layout, intents | **Scaffold** | Tested on Android 14 API 34 `x86_64` emulator (`9/9` `androidTest` + `am kill`/`force-stop`); real devices untested |
+| 11 | Packaging & CI: GitHub Actions (Windows + Linux tests, installers, signed AAB/APK) | **Pending Push** | Requires PAT `workflow` scope and repository signing secrets |
+| 12 | Benchmark: 50 ms sampled disk usage & time vs `bsdtar` (`64 MB` & `2.00 GB`) | **Done** | Measured CSVs & chart published in `docs/BENCHMARK.md`; `7-Zip` / `WinRAR` comparison not run |
