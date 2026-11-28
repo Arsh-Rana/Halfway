@@ -17,6 +17,7 @@ import {
   Button,
   Card,
   FileStatusGlyph,
+  HoldToConfirmButton,
   JournalIndicator,
   Mono,
   ProgressBar,
@@ -114,6 +115,8 @@ export default function Styleguide() {
   const [rowStates, setRowStates] = useState<Record<number, FileRowState>>(INITIAL_ROW_STATES);
   const [sgJournalSeq, setSgJournalSeq] = useState<number>(14);
   const [sgPulseKey, setSgPulseKey] = useState<number>(0);
+  const [holdCount, setHoldCount] = useState<number>(0);
+  const [previewReduced, setPreviewReduced] = useState<boolean>(false);
   const sgListRef = useRef<HTMLDivElement>(null);
 
   const sgVirtualizer = useVirtualizer({
@@ -401,6 +404,46 @@ export default function Styleguide() {
           <Mono muted>Hover "Journal" dot to inspect last fsynced sequence</Mono>
           <JournalIndicator lastRecord={sgJournalSeq} pulseKey={sgPulseKey} />
         </footer>
+      </Card>
+
+      <Card
+        title="HoldToConfirmButton (Destructive Action)"
+        headerRight={
+          <div className="row">
+            <Mono muted>{`Confirmed ${holdCount}x`}</Mono>
+            <Button size="sm" onClick={() => setPreviewReduced((v) => !v)}>
+              {previewReduced ? "Mode: Reduced motion (2-step)" : "Mode: 1.2s Hold"}
+            </Button>
+          </div>
+        }
+      >
+        <div className="destructive-summary">
+          <p className="destructive-summary__sentence">
+            The archive will be shortened as files are verified. This cannot be undone.
+          </p>
+          <ul className="destructive-summary__list">
+            <li>
+              <span className="destructive-summary__key">Files</span>
+              <Mono>12</Mono>
+            </li>
+            <li>
+              <span className="destructive-summary__key">Size</span>
+              <Mono>6.90 GB archive / 10.00 GB uncompressed</Mono>
+            </li>
+            <li>
+              <span className="destructive-summary__key">Peak space</span>
+              <Mono>0.40 GB (vs 16.90 GB normal)</Mono>
+            </li>
+          </ul>
+        </div>
+        <div className="row">
+          <HoldToConfirmButton
+            label="Hold to Extract (Space-saver)"
+            forceReducedMotion={previewReduced}
+            onConfirm={() => setHoldCount((c) => c + 1)}
+          />
+          <Mono muted>Hold pointer or press and hold Space / Enter for 1.2s</Mono>
+        </div>
       </Card>
 
       <div className="sg-two-col">

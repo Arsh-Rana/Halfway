@@ -10,6 +10,8 @@ export { ProgressBar } from "./ProgressBar";
 export type { ProgressBarProps, ProgressTone } from "./ProgressBar";
 export { FileStatusGlyph } from "./FileStatusGlyph";
 export type { FileStatusGlyphProps } from "./FileStatusGlyph";
+export { HoldToConfirmButton } from "./HoldToConfirmButton";
+export type { HoldToConfirmButtonProps } from "./HoldToConfirmButton";
 export { JournalIndicator } from "./JournalIndicator";
 export type { JournalIndicatorProps } from "./JournalIndicator";
 export { SpaceBar, formatSpaceBytes } from "./SpaceBar";

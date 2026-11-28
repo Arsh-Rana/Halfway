@@ -26,7 +26,6 @@ interface FoldStore {
   progress: ProgressEvent | null;
   isRunning: boolean;
   statusMessage: string;
-  showDestructiveConfirm: boolean;
 
   setDirection: (d: Direction) => void;
   setMode: (m: OperationMode) => void;
@@ -43,7 +42,6 @@ interface FoldStore {
   setProgress: (p: ProgressEvent | null) => void;
   setIsRunning: (b: boolean) => void;
   setStatusMessage: (s: string) => void;
-  setShowDestructiveConfirm: (b: boolean) => void;
 }
 
 export const useFoldStore = create<FoldStore>((set) => ({
@@ -64,7 +62,6 @@ export const useFoldStore = create<FoldStore>((set) => ({
   progress: null,
   isRunning: false,
   statusMessage: "Drop an archive or folder to get started.",
-  showDestructiveConfirm: false,
 
   setDirection: (direction) => set({ direction }),
   setMode: (mode) => set({ mode }),
@@ -130,5 +127,4 @@ export const useFoldStore = create<FoldStore>((set) => ({
     }),
   setIsRunning: (isRunning) => set({ isRunning }),
   setStatusMessage: (statusMessage) => set({ statusMessage }),
-  setShowDestructiveConfirm: (showDestructiveConfirm) => set({ showDestructiveConfirm }),
 }));
