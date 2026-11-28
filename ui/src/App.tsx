@@ -737,26 +737,6 @@ export default function App() {
           )}
         </div>
         <div className="row">
-          {store.screen === "home" && (
-            <div className="tabs" role="group" aria-label="Operation direction">
-              <Button
-                size="sm"
-                variant={store.direction === "extract" ? "primary" : "default"}
-                icon={<FolderOutput size={16} strokeWidth={1.5} />}
-                onClick={() => store.setDirection("extract")}
-              >
-                Extract
-              </Button>
-              <Button
-                size="sm"
-                variant={store.direction === "compress" ? "primary" : "default"}
-                icon={<Archive size={16} strokeWidth={1.5} />}
-                onClick={() => store.setDirection("compress")}
-              >
-                Compress
-              </Button>
-            </div>
-          )}
           <Button
             size="sm"
             variant={store.screen === "settings" ? "primary" : "ghost"}
@@ -773,6 +753,24 @@ export default function App() {
       <main className="app-main">
         {store.screen === "home" && (
           <>
+            <div className="mode-switch-bar" role="group" aria-label="Operation direction">
+              <Button
+                size="sm"
+                variant={store.direction === "extract" ? "primary" : "ghost"}
+                icon={<FolderOutput size={16} strokeWidth={1.5} />}
+                onClick={() => store.setDirection("extract")}
+              >
+                Extract
+              </Button>
+              <Button
+                size="sm"
+                variant={store.direction === "compress" ? "primary" : "ghost"}
+                icon={<Archive size={16} strokeWidth={1.5} />}
+                onClick={() => store.setDirection("compress")}
+              >
+                Compress
+              </Button>
+            </div>
             {intentRejection && (
               <Card
                 tone="destructive"
@@ -843,65 +841,57 @@ export default function App() {
               disabled={store.isRunning}
             />
 
-            <Card
-              title="Manual path"
-              compact
-              headerRight={
+            <div className="manual-toggle-row">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setShowManualPaths((v) => !v)}
+              >
+                {showManualPaths ? "Hide manual path" : "Enter path or URI"}
+              </Button>
+            </div>
+
+            {showManualPaths && (
+              <Card compact>
+                <div className="field">
+                  <label className="field__label" htmlFor="home-archive-path">
+                    Archive path or URI
+                  </label>
+                  <input
+                    id="home-archive-path"
+                    type="text"
+                    className="input mono"
+                    placeholder="/sdcard/Download/bundle.zip"
+                    value={store.archivePath}
+                    onChange={(e) => store.setArchivePath(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label className="field__label" htmlFor="home-target-path">
+                    {store.direction === "extract" ? "Destination folder" : "Source folder"}
+                  </label>
+                  <input
+                    id="home-target-path"
+                    type="text"
+                    className="input mono"
+                    placeholder="/sdcard/Extracted"
+                    value={store.direction === "extract" ? store.destDir : store.sourceDir}
+                    onChange={(e) =>
+                      store.direction === "extract"
+                        ? store.setDestDir(e.target.value)
+                        : store.setSourceDir(e.target.value)
+                    }
+                  />
+                </div>
                 <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setShowManualPaths((v) => !v)}
+                  variant="primary"
+                  disabled={store.isRunning || !store.archivePath.trim()}
+                  onClick={() => void handleInspect()}
                 >
-                  {showManualPaths ? "Hide" : "Show"}
+                  Inspect
                 </Button>
-              }
-            >
-              {showManualPaths ? (
-                <>
-                  <div className="field">
-                    <label className="field__label" htmlFor="home-archive-path">
-                      Archive path or URI
-                    </label>
-                    <input
-                      id="home-archive-path"
-                      type="text"
-                      className="input mono"
-                      placeholder="/sdcard/Download/bundle.zip"
-                      value={store.archivePath}
-                      onChange={(e) => store.setArchivePath(e.target.value)}
-                    />
-                  </div>
-                  <div className="field">
-                    <label className="field__label" htmlFor="home-target-path">
-                      {store.direction === "extract" ? "Destination folder" : "Source folder"}
-                    </label>
-                    <input
-                      id="home-target-path"
-                      type="text"
-                      className="input mono"
-                      placeholder="/sdcard/Extracted"
-                      value={store.direction === "extract" ? store.destDir : store.sourceDir}
-                      onChange={(e) =>
-                        store.direction === "extract"
-                          ? store.setDestDir(e.target.value)
-                          : store.setSourceDir(e.target.value)
-                      }
-                    />
-                  </div>
-                  <Button
-                    variant="primary"
-                    disabled={store.isRunning || !store.archivePath.trim()}
-                    onClick={() => void handleInspect()}
-                  >
-                    Inspect archive
-                  </Button>
-                </>
-              ) : (
-                <p className="body-sm">
-                  Pick an archive or files above, or expand to enter a file path or SAF URI directly.
-                </p>
-              )}
-            </Card>
+              </Card>
+            )}
           </>
         )}
 
@@ -1268,21 +1258,12 @@ export default function App() {
               </div>
             </Card>
 
-            <Card title="Android Storage & Permissions" compact>
-              <p className="body-sm">
-                Halfway uses Storage Access Framework document permissions and app-private journals. It never requests broad storage access.
-              </p>
-              <Mono muted>
-                Active writes hold a partial wake lock only while writing and release it on pause or finish.
-              </Mono>
-            </Card>
-
             <Card
               title="Updates"
               compact
               headerRight={
                 <Badge tone={store.updateInfo?.update_available ? "accent" : "neutral"}>
-                  {`v${store.updateInfo?.current_version ?? "0.3.0"}`}
+                  {`v${store.updateInfo?.current_version ?? "0.4.0"}`}
                 </Badge>
               }
             >
@@ -1292,7 +1273,7 @@ export default function App() {
                   checked={store.autoCheckUpdates}
                   onChange={(e) => store.setAutoCheckUpdates(e.target.checked)}
                 />
-                <span>Check GitHub Releases automatically on launch</span>
+                <span>Check automatically on launch</span>
               </label>
               <div className="row wrap">
                 <Button
@@ -1322,13 +1303,14 @@ export default function App() {
                   )}
               </div>
               {store.updateMessage && <Mono muted>{store.updateMessage}</Mono>}
-              {store.updateInfo?.release_notes && (
-                <p className="body-sm">{store.updateInfo.release_notes}</p>
-              )}
             </Card>
+
+            <p className="body-sm">
+              Uses Storage Access Framework permissions and private app storage.
+            </p>
           </>
         )}
-        {!hasBottomBar && (
+        {!hasBottomBar && store.screen !== "home" && store.screen !== "settings" && (
           <footer className="app-footer">
             <Mono muted truncate>
               {store.statusMessage}

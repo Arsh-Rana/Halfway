@@ -1,6 +1,6 @@
 [package]
 name = "fold-tauri"
-version = "0.3.0"
+version = "0.4.0"
 description = "Halfway - Pack and unpack archives without doubling disk usage"
 edition = "2021"
 license = "MIT OR Apache-2.0"
