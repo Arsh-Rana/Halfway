@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use engine::{
-    advise_operation_mode, check_zip_bomb, compress_zip, describe_recovery_state, detect_format,
+    advise_operation_mode, check_zip_bomb, compress_zip, describe_recovery_state,
     dry_run_extract, enforce_probe_for_mode, extract_fold, extract_tar_gz,
     extract_zip_with_options, finalize_partial_compress, finalize_partial_extract,
     parse_central_directory, parse_fold_footer, preview_archive_nested, resume_compress_zip,
@@ -107,7 +107,24 @@ fn current_app_handle() -> Option<AppHandle> {
     app_handle_slot().lock().ok().and_then(|g| g.clone())
 }
 
+#[cfg(test)]
+static TEST_PROGRESS_EVENTS: OnceLock<Mutex<Vec<ProgressEvent>>> = OnceLock::new();
+
+#[cfg(test)]
+fn take_test_progress_events() -> Vec<ProgressEvent> {
+    let slot = TEST_PROGRESS_EVENTS.get_or_init(|| Mutex::new(Vec::new()));
+    let mut g = slot.lock().unwrap();
+    std::mem::take(&mut *g)
+}
+
 fn emit_progress_global(ev: &ProgressEvent) {
+    #[cfg(test)]
+    if let Ok(mut g) = TEST_PROGRESS_EVENTS
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+    {
+        g.push(ev.clone());
+    }
     if let Some(app) = current_app_handle() {
         let _ = app.emit("fold://progress", ev);
     }
@@ -540,7 +557,7 @@ mod commands {
                 }
             };
 
-            let fmt = detect_format(&storage).unwrap_or(ArchiveFormat::Unknown);
+            let fmt = engine::detect_format(&storage).unwrap_or(ArchiveFormat::Unknown);
             if fmt != ArchiveFormat::Unknown {
                 let caps = fmt.capabilities();
                 let mut accepted = caps.can_extract;
@@ -678,7 +695,7 @@ mod commands {
     ) -> Result<(ArchiveOverview, bool, bool), String> {
         let used_direct_fd = archive_path.starts_with("content://");
         let (storage, spooled_copy) = open_inspect_storage(archive_path)?;
-        let format = detect_format(storage.as_ref()).map_err(|e| e.to_string())?;
+        let format = engine::detect_format(storage.as_ref()).map_err(|e| e.to_string())?;
         if format == ArchiveFormat::Unknown {
             return Err(
                 "Unsupported or unknown archive format: magic bytes did not match .zip, .fold, or .tar.gz."
@@ -844,6 +861,30 @@ mod commands {
     #[tauri::command]
     pub fn take_pending_intent() -> Option<IncomingIntent> {
         pending_intent_slot().lock().ok().and_then(|mut g| g.take())
+    }
+
+    #[derive(Debug, serde::Serialize)]
+    pub struct DetectedFormatInfo {
+        pub format: ArchiveFormat,
+        pub capabilities: FormatCapabilities,
+    }
+
+    #[tauri::command]
+    pub fn detect_format(archive_path: String) -> Result<DetectedFormatInfo, String> {
+        let (storage, _) = open_inspect_storage(&archive_path)?;
+        let format = engine::detect_format(storage.as_ref()).map_err(|e| e.to_string())?;
+        Ok(DetectedFormatInfo {
+            format,
+            capabilities: format.capabilities(),
+        })
+    }
+
+    #[tauri::command]
+    pub fn dry_run(archive_path: String) -> Result<DryRunReport, String> {
+        inspect_archive_with_meta(&archive_path)?
+            .0
+            .dry_run
+            .ok_or_else(|| "Dry-run preflight is not available for this archive format.".to_string())
     }
 
     #[tauri::command]
@@ -1201,7 +1242,7 @@ mod commands {
             emit_progress_global(&ev);
         };
 
-        let detected_fmt = detect_format(storage.as_ref()).map_err(|e| e.to_string())?;
+        let detected_fmt = engine::detect_format(storage.as_ref()).map_err(|e| e.to_string())?;
         let run_res = if is_resume {
             resume_extract_zip(
                 storage.as_mut(),
@@ -1345,7 +1386,7 @@ mod commands {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run_compress_common(
+    pub(crate) fn run_compress_common(
         app: Option<&AppHandle>,
         job_ctrl: Arc<JobControl>,
         source_dir: String,
@@ -1648,6 +1689,8 @@ pub fn run() {
         })
         .manage(CancelState(ctrl))
         .invoke_handler(tauri::generate_handler![
+            commands::detect_format,
+            commands::dry_run,
             commands::inspect_archive,
             commands::inspect_dropped_paths,
             commands::take_pending_intent,
@@ -1666,4 +1709,120 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Fold Tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn e2e_command_layer_compress_detect_dry_run_probe_and_extract() {
+        let root = std::env::temp_dir().join(format!("fold-cmd-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let src_dir = root.join("src");
+        let out_dir = root.join("out");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        let a_bytes = b"Alpha deterministic payload repeated ".repeat(120);
+        let b_bytes = b"Beta deterministic payload repeated ".repeat(80);
+        std::fs::write(src_dir.join("alpha.txt"), &a_bytes).unwrap();
+        std::fs::write(src_dir.join("beta.bin"), &b_bytes).unwrap();
+
+        let archive_path = root.join("bundle.zip");
+        let ctrl = Arc::new(JobControl::new());
+
+        let _ = take_test_progress_events();
+        let comp_summary = commands::run_compress_common(
+            None,
+            ctrl.clone(),
+            src_dir.to_string_lossy().into_owned(),
+            archive_path.to_string_lossy().into_owned(),
+            OperationMode::Safe,
+            false,
+            6,
+            None,
+            false,
+        )
+        .expect("compress command succeeds");
+        assert!(!comp_summary.cancelled);
+        assert_eq!(comp_summary.packed_count, 2);
+
+        let comp_events = take_test_progress_events();
+        assert!(!comp_events.is_empty(), "compress emitted progress events");
+        let last_comp = comp_events.last().unwrap();
+        assert_eq!(last_comp.done, 2);
+        assert_eq!(last_comp.total, 2);
+        assert_eq!(last_comp.bytes_freed, 0);
+        assert_eq!(last_comp.bytes_left, (a_bytes.len() + b_bytes.len()) as u64);
+
+        let detected =
+            commands::detect_format(archive_path.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(detected.format, ArchiveFormat::Zip);
+        assert!(detected.capabilities.can_extract);
+
+        let report = commands::dry_run(archive_path.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(report.file_count, 2);
+        assert_eq!(
+            report.total_uncompressed,
+            (a_bytes.len() + b_bytes.len()) as u64
+        );
+
+        let probe = commands::probe_space_saver(out_dir.to_string_lossy().into_owned()).unwrap();
+        let unsupported_probe = SpaceSaverProbeResult {
+            supported: false,
+            free_before: 8192,
+            free_after_write: 4096,
+            free_after_truncate: 4096,
+            bytes_reclaimed: 0,
+            reason: "Provider does not reclaim space on truncate".into(),
+        };
+        let (downgraded, reason) =
+            enforce_probe_for_mode(OperationMode::SpaceSaver, &unsupported_probe);
+        assert_eq!(downgraded, OperationMode::Safe);
+        assert!(reason.unwrap().contains("reclaim space"));
+
+        let ext_summary = commands::run_extract_common(
+            None,
+            ctrl.clone(),
+            archive_path.to_string_lossy().into_owned(),
+            out_dir.to_string_lossy().into_owned(),
+            if probe.supported {
+                OperationMode::SpaceSaver
+            } else {
+                OperationMode::Safe
+            },
+            None,
+            false,
+            None,
+            false,
+        )
+        .expect("extract command succeeds");
+        assert!(!ext_summary.cancelled);
+        assert_eq!(ext_summary.extracted_count, 2);
+
+        let ext_events = take_test_progress_events();
+        assert!(!ext_events.is_empty(), "extract emitted progress events");
+        let last_ext = ext_events.last().unwrap();
+        assert_eq!(last_ext.done, 2);
+        assert_eq!(last_ext.total, 2);
+        if probe.supported {
+            assert_eq!(last_ext.bytes_left, 0);
+            assert_eq!(ext_summary.bytes_freed, last_ext.bytes_freed);
+        }
+
+        assert_eq!(std::fs::read(out_dir.join("alpha.txt")).unwrap(), a_bytes);
+        assert_eq!(std::fs::read(out_dir.join("beta.bin")).unwrap(), b_bytes);
+
+        let rec = commands::check_recovery(archive_path.to_string_lossy().into_owned()).unwrap();
+        assert!(matches!(
+            rec.state,
+            RecoveryState::Fresh | RecoveryState::Finished
+        ));
+
+        ctrl.request_cancel();
+        assert_eq!(ctrl.current_stop_kind(), StopKind::Cancelled);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
