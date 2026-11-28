@@ -1,149 +1,83 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" width="1200" height="620" role="img" aria-labelledby="arch-title arch-desc">
-  <title id="arch-title">Fold System Architecture</title>
-  <desc id="arch-desc">Four-layer architecture from React UI and Tauri commands through the I/O-free Rust engine and storage trait boundary to Windows, Android SAF, FakeWorld, and the sandboxed worker.</desc>
-  <style>
-    svg {
-      --paper: #faf8f4;
-      --paper-2: #ece9e1;
-      --ink: #1a1917;
-      --muted: #5a5750;
-      --soft: #68645c;
-      --rule: #d6d2c7;
-      --zone-fill: rgba(26, 25, 23, 0.02);
-      --accent: #2754c4;
-      --accent-tint: #e5ecf9;
-      background-color: var(--paper);
-      font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
-    }
-    @media (prefers-color-scheme: dark) {
-      svg {
-        --paper: #141413;
-        --paper-2: #242320;
-        --ink: #efede8;
-        --muted: #a8a49c;
-        --soft: #8d887f;
-        --rule: #33312d;
-        --zone-fill: rgba(239, 237, 232, 0.02);
-        --accent: #638ef0;
-        --accent-tint: #1a2334;
-      }
-    }
-    .zone { fill: var(--zone-fill); stroke: var(--rule); stroke-width: 1; rx: 6px; }
-    .zone-label-bg { fill: var(--paper); }
-    .eyebrow { fill: var(--soft); font-family: "JetBrains Mono", "Consolas", ui-monospace, monospace; font-size: 10px; font-weight: 500; letter-spacing: 0.12em; }
-    .node { fill: var(--paper); stroke: var(--rule); stroke-width: 1; rx: 6px; }
-    .node-focal { fill: var(--accent-tint); stroke: var(--accent); stroke-width: 1.5; rx: 6px; }
-    .node-muted { fill: var(--paper-2); stroke: var(--rule); stroke-width: 1; rx: 6px; }
-    .node-name { fill: var(--ink); font-size: 14px; font-weight: 600; }
-    .node-sub { fill: var(--muted); font-family: "JetBrains Mono", "Consolas", ui-monospace, monospace; font-size: 11px; font-weight: 400; }
-    .arrow { fill: none; stroke: var(--muted); stroke-width: 1.4; }
-    .arrow-accent { fill: none; stroke: var(--accent); stroke-width: 1.6; }
-    .arrow-dashed { fill: none; stroke: var(--soft); stroke-width: 1.2; stroke-dasharray: 5,4; }
-    .label-mask { fill: var(--paper); }
-    .arrow-label { fill: var(--muted); font-family: "JetBrains Mono", "Consolas", ui-monospace, monospace; font-size: 10.5px; }
-    .title { fill: var(--ink); font-size: 18px; font-weight: 600; }
-    .subtitle { fill: var(--muted); font-size: 12px; }
-  </style>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520" role="img" aria-label="Halfway System Architecture">
   <defs>
-    <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 1 2 L 8 5 L 1 8 z" fill="var(--muted)" />
+    <linearGradient id="archBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B1114"/>
+      <stop offset="100%" stop-color="#0F191C"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#18A585"/>
     </marker>
-    <marker id="ah-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 1 2 L 8 5 L 1 8 z" fill="var(--accent)" />
-    </marker>
-    <marker id="ah-soft" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 1 2 L 8 5 L 1 8 z" fill="var(--soft)" />
+    <marker id="arrowMuted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#637873"/>
     </marker>
   </defs>
 
-  <rect width="1200" height="620" fill="var(--paper)" />
-  <text x="40" y="42" class="title">Fold Architecture</text>
-  <text x="40" y="62" class="subtitle">Pure core state machine separated from OS I/O and untrusted C/C++ decoders</text>
+  <rect width="960" height="520" rx="18" fill="url(#archBg)"/>
+  <rect x="0.75" y="0.75" width="958.5" height="518.5" rx="17.5" fill="none" stroke="#1E332E" stroke-width="1.5"/>
 
-  <!-- Zones (z-order: behind arrows and nodes) -->
-  <rect x="40" y="88" width="1120" height="106" class="zone" />
-  <rect x="54" y="81" width="142" height="14" class="zone-label-bg" />
-  <text x="60" y="92" class="eyebrow">APPLICATION SHELL</text>
+  <!-- Header -->
+  <text x="32" y="42" fill="#F4F6F5" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="20" font-weight="700">Halfway System Architecture</text>
+  <text x="32" y="64" fill="#8FA39E" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="13">Zero direct filesystem I/O inside the core engine — every write is journaled, verified, and resumable.</text>
 
-  <rect x="40" y="228" width="1120" height="162" class="zone" />
-  <rect x="54" y="221" width="186" height="14" class="zone-label-bg" />
-  <text x="60" y="232" class="eyebrow">PURE ENGINE + WORKER</text>
+  <!-- Layer 1: UI + CLI -->
+  <g transform="translate(32, 88)">
+    <rect width="580" height="84" rx="12" fill="#121C20" stroke="#24383C"/>
+    <text x="20" y="28" fill="#4AD2B3" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11" font-weight="700" letter-spacing="0.08em">PRESENTATION LAYER</text>
+    <text x="20" y="50" fill="#F4F6F5" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="15" font-weight="600">React + TypeScript + Zustand UI</text>
+    <text x="20" y="70" fill="#8FA39E" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="12">Preflight estimator • 40 ms throttled progress • Safe / Space-saver / Move-on-finish</text>
+  </g>
 
-  <rect x="40" y="424" width="1120" height="162" class="zone" />
-  <rect x="54" y="417" width="194" height="14" class="zone-label-bg" />
-  <text x="60" y="428" class="eyebrow">STORAGE IMPLEMENTATIONS</text>
+  <g transform="translate(636, 88)">
+    <rect width="292" height="84" rx="12" fill="#121C20" stroke="#24383C"/>
+    <text x="20" y="28" fill="#4AD2B3" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11" font-weight="700" letter-spacing="0.08em">CLI SURFACE</text>
+    <text x="20" y="50" fill="#F4F6F5" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="15" font-weight="600">crates/cli (fold-cli)</text>
+    <text x="20" y="70" fill="#8FA39E" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="12">Headless extract, compress, resume, verify</text>
+  </g>
 
-  <!-- Connectors (orthogonal with r=8 elbows, drawn behind nodes) -->
-  <!-- UI -> Tauri -->
-  <line x1="320" y1="145" x2="452" y2="145" class="arrow" marker-end="url(#ah)" />
-  <rect x="332" y="131" width="108" height="16" class="label-mask" />
-  <text x="386" y="142" text-anchor="middle" class="arrow-label">invoke / events</text>
+  <!-- Layer 2: Tauri 2 + Platform Bridges -->
+  <g transform="translate(32, 204)">
+    <rect width="896" height="88" rx="12" fill="#102420" stroke="#18A585" stroke-opacity="0.55"/>
+    <text x="20" y="28" fill="#4AD2B3" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11" font-weight="700" letter-spacing="0.08em">TAURI 2 HOST &amp; PLATFORM BRIDGES (src-tauri)</text>
+    <text x="20" y="50" fill="#F4F6F5" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="15" font-weight="600">IPC Commands • GitHub Releases Updater • Android SAF &amp; Foreground Service</text>
+    <text x="20" y="70" fill="#A3B5B0" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="12">Windows NSIS/MSI + MotW (:Zone.Identifier) • Android FoldForegroundService (START_NOT_STICKY) • One-time old-data cleanup</text>
+  </g>
 
-  <!-- CLI -> Engine (side port right edge down to Engine top-left port) -->
-  <path d="M 1010,174 V 202 Q 1010,210 1002,210 H 540 Q 532,210 532,218 V 256" class="arrow" marker-end="url(#ah)" />
-  <rect x="748" y="201" width="96" height="16" class="label-mask" />
-  <text x="796" y="212" text-anchor="middle" class="arrow-label">CLI commands</text>
+  <!-- Layer 3: Pure Engine + Worker -->
+  <g transform="translate(32, 324)">
+    <rect width="580" height="92" rx="12" fill="#121C20" stroke="#18A585" stroke-opacity="0.7"/>
+    <text x="20" y="28" fill="#4AD2B3" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11" font-weight="700" letter-spacing="0.08em">CORE STATE MACHINE (crates/engine)</text>
+    <text x="20" y="50" fill="#F4F6F5" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="15" font-weight="600">Reverse ZIP Truncation • Verify-Then-Delete • .fold &amp; .tar.gz</text>
+    <text x="20" y="72" fill="#8FA39E" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="12">4-way parallel decode • 4 MiB group commit • CRC32 + SHA-256 • Zip-slip &amp; bomb guard</text>
+  </g>
 
-  <!-- Tauri -> Engine -->
-  <line x1="600" y1="176" x2="600" y2="256" class="arrow-accent" marker-end="url(#ah-accent)" />
-  <rect x="608" y="204" width="110" height="16" class="label-mask" />
-  <text x="614" y="215" class="arrow-label">thin orchestration</text>
+  <g transform="translate(636, 324)">
+    <rect width="292" height="92" rx="12" fill="#121C20" stroke="#24383C"/>
+    <text x="20" y="28" fill="#E3B341" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11" font-weight="700" letter-spacing="0.08em">SANDBOXED WORKER (crates/worker)</text>
+    <text x="20" y="50" fill="#F4F6F5" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="15" font-weight="600">Isolated Parser IPC</text>
+    <text x="20" y="72" fill="#8FA39E" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="12">No network • Path-confined JSON stdin/stdout</text>
+  </g>
 
-  <!-- Engine <-> Worker -->
-  <line x1="760" y1="292" x2="862" y2="292" class="arrow-dashed" marker-end="url(#ah-soft)" />
-  <rect x="770" y="278" width="84" height="16" class="label-mask" />
-  <text x="812" y="289" text-anchor="middle" class="arrow-label">stdio / IPC</text>
+  <!-- Layer 4: Storage Abstraction -->
+  <g transform="translate(32, 444)">
+    <rect width="286" height="54" rx="10" fill="#0E1518" stroke="#223338"/>
+    <text x="143" y="24" fill="#F4F6F5" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600">RealFS Storage (Windows / POSIX)</text>
+    <text x="143" y="42" fill="#8FA39E" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11">ftruncate • FSCTL_SET_ZERO_DATA • .bak journal</text>
 
-  <!-- Engine -> Storage Trait Bar -->
-  <line x1="510" y1="322" x2="510" y2="342" class="arrow-accent" marker-end="url(#ah-accent)" />
+    <rect x="305" width="286" height="54" rx="10" fill="#0E1518" stroke="#223338"/>
+    <text x="448" y="24" fill="#F4F6F5" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600">Android SAF FileDescriptor</text>
+    <text x="448" y="42" fill="#8FA39E" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11">content:// detached FD • fallocate(PUNCH_HOLE)</text>
 
-  <!-- Storage Trait Bar -> Windows / Android / FakeWorld -->
-  <path d="M 310,378 V 426 Q 310,434 302,434 H 200 Q 192,434 192,442 V 460" class="arrow" marker-end="url(#ah)" />
-  <line x1="510" y1="378" x2="510" y2="460" class="arrow" marker-end="url(#ah)" />
-  <path d="M 710,378 V 426 Q 710,434 718,434 H 950 Q 958,434 958,442 V 460" class="arrow" marker-end="url(#ah)" />
+    <rect x="610" width="286" height="54" rx="10" fill="#0E1518" stroke="#223338"/>
+    <text x="753" y="24" fill="#F4F6F5" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600">FakeWorld Crash Simulator</text>
+    <text x="753" y="42" fill="#8FA39E" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11">Deterministic I/O fault injection at every op</text>
+  </g>
 
-  <!-- Nodes: Application Shell -->
-  <rect x="70" y="114" width="250" height="62" class="node" />
-  <text x="88" y="140" class="node-name">Desktop &amp; Phone UI</text>
-  <text x="88" y="159" class="node-sub">React 18 + TS + Zustand + Virtual</text>
-
-  <rect x="454" y="114" width="292" height="62" class="node" />
-  <text x="472" y="140" class="node-name">Tauri 2 Command Layer (src-tauri)</text>
-  <text x="472" y="159" class="node-sub">detect, dry-run, extract, compress, resume</text>
-
-  <rect x="870" y="114" width="250" height="60" class="node" />
-  <text x="888" y="139" class="node-name">CLI Binary (fold-cli)</text>
-  <text x="888" y="158" class="node-sub">headless extract, compress, salvage</text>
-
-  <!-- Nodes: Core Engine & Worker -->
-  <rect x="260" y="258" width="500" height="64" class="node-focal" />
-  <text x="280" y="284" class="node-name">Core Engine (crates/engine) — Zero Direct I/O</text>
-  <text x="280" y="303" class="node-sub">reverse truncate, verify-then-delete, ZIP64, .fold, .tar.gz, SafetyPolicy</text>
-
-  <rect x="864" y="258" width="256" height="64" class="node-muted" />
-  <text x="882" y="284" class="node-name">Sandboxed Worker</text>
-  <text x="882" y="303" class="node-sub">crates/worker + isolatedProcess stub</text>
-
-  <!-- Storage Trait Boundary Bar -->
-  <rect x="190" y="344" width="640" height="34" class="node" />
-  <text x="510" y="365" text-anchor="middle" class="node-sub">crates/storage traits:  Storage  |  Output  |  Journal  |  SourceManager</text>
-
-  <!-- Nodes: Concrete Storage Implementations -->
-  <rect x="64" y="462" width="300" height="96" class="node" />
-  <text x="82" y="490" class="node-name">Windows &amp; Unix Real FS</text>
-  <text x="82" y="510" class="node-sub">FileStorage / DirOutput / FileJournal</text>
-  <text x="82" y="527" class="node-sub">FSCTL_SET_ZERO_DATA (NTFS sparse)</text>
-  <text x="82" y="544" class="node-sub">fallocate(PUNCH_HOLE) &amp; Zone.Identifier</text>
-
-  <rect x="388" y="462" width="380" height="96" class="node" />
-  <text x="406" y="490" class="node-name">Android SAF + ForegroundService</text>
-  <text x="406" y="510" class="node-sub">SafFdStorage (ParcelFileDescriptor.detachFd)</text>
-  <text x="406" y="527" class="node-sub">SafOutput (.part + rename) &amp; filesDir journals</text>
-  <text x="406" y="544" class="node-sub">dataSync notification + scoped PARTIAL_WAKE_LOCK</text>
-
-  <rect x="792" y="462" width="344" height="96" class="node-muted" />
-  <text x="810" y="490" class="node-name">FakeWorld Harness</text>
-  <text x="810" y="510" class="node-sub">In-memory Storage / Output / Journal</text>
-  <text x="810" y="527" class="node-sub">CrashController op-by-op fault injection</text>
-  <text x="810" y="544" class="node-sub">proptest + differential SHA-256 verification</text>
+  <!-- Connectors -->
+  <line x1="322" y1="172" x2="322" y2="200" stroke="#18A585" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="782" y1="172" x2="782" y2="320" stroke="#637873" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrowMuted)"/>
+  <line x1="322" y1="292" x2="322" y2="320" stroke="#18A585" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="612" y1="370" x2="632" y2="370" stroke="#637873" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrowMuted)"/>
+  <line x1="175" y1="416" x2="175" y2="440" stroke="#18A585" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="480" y1="416" x2="480" y2="440" stroke="#18A585" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="560" y1="416" x2="750" y2="440" stroke="#637873" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arrowMuted)"/>
 </svg>

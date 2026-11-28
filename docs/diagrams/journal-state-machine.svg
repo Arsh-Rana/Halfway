@@ -1,155 +1,87 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" width="1200" height="500" role="img" aria-labelledby="jnl-title jnl-desc">
-  <title id="jnl-title">Fold Journal State Machine (Extract and Compress)</title>
-  <desc id="jnl-desc">Finite state transitions written to the CRC32-checked append-only journal for Space-saver reverse extract and verify-then-delete compress.</desc>
-  <style>
-    svg {
-      --paper: #faf8f4;
-      --paper-2: #ece9e1;
-      --ink: #1a1917;
-      --muted: #5a5750;
-      --soft: #68645c;
-      --rule: #d6d2c7;
-      --accent: #2754c4;
-      --accent-tint: #e5ecf9;
-      --safe: #167a3e;
-      --safe-tint: #e3f2e8;
-      background-color: var(--paper);
-      font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
-    }
-    @media (prefers-color-scheme: dark) {
-      svg {
-        --paper: #141413;
-        --paper-2: #242320;
-        --ink: #efede8;
-        --muted: #a8a49c;
-        --soft: #8d887f;
-        --rule: #33312d;
-        --accent: #638ef0;
-        --accent-tint: #1a2334;
-        --safe: #34c76b;
-        --safe-tint: #18291e;
-      }
-    }
-    .band { fill: rgba(26, 25, 23, 0.02); stroke: var(--rule); stroke-width: 1; rx: 6px; }
-    @media (prefers-color-scheme: dark) {
-      .band { fill: rgba(239, 237, 232, 0.02); }
-    }
-    .state { fill: var(--paper); stroke: var(--rule); stroke-width: 1.2; rx: 6px; }
-    .state-focal { fill: var(--accent-tint); stroke: var(--accent); stroke-width: 1.5; rx: 6px; }
-    .state-done { fill: var(--safe-tint); stroke: var(--safe); stroke-width: 1.5; rx: 6px; }
-    .eyebrow { fill: var(--soft); font-family: "JetBrains Mono", "Consolas", ui-monospace, monospace; font-size: 10px; font-weight: 500; letter-spacing: 0.12em; }
-    .node-name { fill: var(--ink); font-size: 13px; font-weight: 600; }
-    .node-sub { fill: var(--muted); font-family: "JetBrains Mono", "Consolas", ui-monospace, monospace; font-size: 10.5px; }
-    .arrow { fill: none; stroke: var(--muted); stroke-width: 1.4; }
-    .arrow-accent { fill: none; stroke: var(--accent); stroke-width: 1.5; }
-    .label-mask { fill: var(--paper); }
-    .arrow-label { fill: var(--muted); font-family: "JetBrains Mono", "Consolas", ui-monospace, monospace; font-size: 10px; }
-    .title { fill: var(--ink); font-size: 18px; font-weight: 600; }
-    .subtitle { fill: var(--muted); font-size: 12px; }
-    .start-dot { fill: var(--ink); }
-    .end-outer { fill: none; stroke: var(--safe); stroke-width: 1.8; }
-    .end-inner { fill: var(--safe); }
-  </style>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-label="Halfway Journal State Machine">
   <defs>
-    <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 1 2 L 8 5 L 1 8 z" fill="var(--muted)" />
-    </marker>
-    <marker id="ah-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 1 2 L 8 5 L 1 8 z" fill="var(--accent)" />
+    <linearGradient id="smBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B1114"/>
+      <stop offset="100%" stop-color="#0F191C"/>
+    </linearGradient>
+    <marker id="smArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#18A585"/>
     </marker>
   </defs>
 
-  <rect width="1200" height="500" fill="var(--paper)" />
-  <text x="40" y="40" class="title">Journal State Machine</text>
-  <text x="40" y="58" class="subtitle">Every record carries (seq, crc32, payload) mirrored to .bak and fsynced before any destructive storage op</text>
+  <rect width="960" height="400" rx="18" fill="url(#smBg)"/>
+  <rect x="0.75" y="0.75" width="958.5" height="398.5" rx="17.5" fill="none" stroke="#1E332E" stroke-width="1.5"/>
 
-  <!-- Extract Lane -->
-  <rect x="40" y="78" width="1120" height="190" class="band" />
-  <rect x="56" y="71" width="210" height="14" class="label-mask" />
-  <text x="62" y="82" class="eyebrow">REVERSE EXTRACT (SPACE-SAVER)</text>
+  <text x="32" y="42" fill="#F4F6F5" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="20" font-weight="700">Journal State Machine (Space-Saver Mode)</text>
+  <text x="32" y="64" fill="#8FA39E" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="13">Every record carries a sequence number, CRC32, and .bak mirror — Space is reclaimed only after fsync.</text>
 
-  <circle cx="72" cy="176" r="6" class="start-dot" />
-  <line x1="78" y1="176" x2="122" y2="176" class="arrow" marker-end="url(#ah)" />
+  <!-- Extract Row -->
+  <text x="32" y="108" fill="#4AD2B3" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="700" letter-spacing="0.08em">REVERSE EXTRACT</text>
 
-  <line x1="306" y1="176" x2="386" y2="176" class="arrow" marker-end="url(#ah)" />
-  <rect x="314" y="154" width="66" height="14" class="label-mask" />
-  <text x="347" y="164" text-anchor="middle" class="arrow-label">probe ok</text>
+  <g transform="translate(32, 122)">
+    <rect width="172" height="84" rx="12" fill="#121C20" stroke="#24383C"/>
+    <text x="86" y="34" fill="#F4F6F5" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="14" font-weight="600">1. Preflight</text>
+    <text x="86" y="54" fill="#8FA39E" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11">Parse Central Dir</text>
+    <text x="86" y="70" fill="#8FA39E" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11">Sort offsets descending</text>
+  </g>
 
-  <line x1="600" y1="176" x2="682" y2="176" class="arrow-accent" marker-end="url(#ah-accent)" />
-  <rect x="610" y="154" width="64" height="14" class="label-mask" />
-  <text x="642" y="164" text-anchor="middle" class="arrow-label">loop desc</text>
+  <g transform="translate(238, 122)">
+    <rect width="196" height="84" rx="12" fill="#102420" stroke="#18A585" stroke-opacity="0.6"/>
+    <text x="98" y="34" fill="#F4F6F5" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="14" font-weight="600">2. BeginExtract</text>
+    <text x="98" y="54" fill="#A3B5B0" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11">Journal header + fsync</text>
+    <text x="98" y="70" fill="#A3B5B0" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11">4-way parallel decode</text>
+  </g>
 
-  <!-- Self loop above ExtractDone -->
-  <path d="M 744,142 V 114 Q 744,106 752,106 H 832 Q 840,106 840,114 V 140" class="arrow-accent" marker-end="url(#ah-accent)" />
-  <rect x="706" y="96" width="174" height="14" class="label-mask" />
-  <text x="793" y="106" text-anchor="middle" class="arrow-label">verify CRC+SHA / truncate(offset)</text>
+  <g transform="translate(468, 122)">
+    <rect width="232" height="84" rx="12" fill="#102420" stroke="#18A585" stroke-opacity="0.8"/>
+    <text x="116" y="34" fill="#F4F6F5" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="14" font-weight="600">3. ExtractDone + Truncate</text>
+    <text x="116" y="54" fill="#A3B5B0" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11">.part → fsync → atomic rename</text>
+    <text x="116" y="70" fill="#4AD2B3" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11">4 MiB group commit → truncate()</text>
+  </g>
 
-  <line x1="904" y1="176" x2="984" y2="176" class="arrow" marker-end="url(#ah)" />
-  <rect x="910" y="154" width="68" height="14" class="label-mask" />
-  <text x="944" y="164" text-anchor="middle" class="arrow-label">all done</text>
+  <g transform="translate(734, 122)">
+    <rect width="194" height="84" rx="12" fill="#121C20" stroke="#18A585"/>
+    <text x="97" y="34" fill="#4AD2B3" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="14" font-weight="700">4. Finished</text>
+    <text x="97" y="54" fill="#8FA39E" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11">Archive truncated to 0 B</text>
+    <text x="97" y="70" fill="#8FA39E" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11">Journal cleared</text>
+  </g>
 
-  <circle cx="1136" cy="176" r="8" class="end-outer" />
-  <circle cx="1136" cy="176" r="4.5" class="end-inner" />
-  <line x1="1110" y1="176" x2="1126" y2="176" class="arrow" marker-end="url(#ah)" />
+  <line x1="204" y1="164" x2="234" y2="164" stroke="#18A585" stroke-width="1.8" marker-end="url(#smArrow)"/>
+  <line x1="434" y1="164" x2="464" y2="164" stroke="#18A585" stroke-width="1.8" marker-end="url(#smArrow)"/>
+  <line x1="700" y1="164" x2="730" y2="164" stroke="#18A585" stroke-width="1.8" marker-end="url(#smArrow)"/>
 
-  <rect x="124" y="142" width="182" height="68" class="state" />
-  <text x="140" y="168" class="node-name">Fresh / Preflight</text>
-  <text x="140" y="187" class="node-sub">parse CD + SafetyPolicy</text>
+  <!-- Compress Row -->
+  <text x="32" y="254" fill="#4AD2B3" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="700" letter-spacing="0.08em">VERIFY-THEN-DELETE COMPRESS</text>
 
-  <rect x="388" y="142" width="212" height="68" class="state" />
-  <text x="404" y="168" class="node-name">Header + BeginExtract</text>
-  <text x="404" y="187" class="node-sub">save length &amp; entries; fsync</text>
+  <g transform="translate(32, 268)">
+    <rect width="172" height="84" rx="12" fill="#121C20" stroke="#24383C"/>
+    <text x="86" y="34" fill="#F4F6F5" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="14" font-weight="600">1. Scan Sources</text>
+    <text x="86" y="54" fill="#8FA39E" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11">Compute CRC32 + SHA-256</text>
+    <text x="86" y="70" fill="#8FA39E" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11">Build file plan</text>
+  </g>
 
-  <rect x="684" y="142" width="220" height="68" class="state-focal" />
-  <text x="700" y="168" class="node-name">ExtractDone &amp; Truncate</text>
-  <text x="700" y="187" class="node-sub">.part-&gt;fsync-&gt;rename-&gt;log-&gt;trunc</text>
+  <g transform="translate(238, 268)">
+    <rect width="196" height="84" rx="12" fill="#102420" stroke="#18A585" stroke-opacity="0.6"/>
+    <text x="98" y="34" fill="#F4F6F5" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="14" font-weight="600">2. BeginCompress</text>
+    <text x="98" y="54" fill="#A3B5B0" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11">Write entry + fsync</text>
+    <text x="98" y="70" fill="#A3B5B0" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11">Read-back &amp; hash verify</text>
+  </g>
 
-  <rect x="986" y="142" width="124" height="68" class="state-done" />
-  <text x="1002" y="168" class="node-name">Finished</text>
-  <text x="1002" y="187" class="node-sub">archive = 0 B</text>
+  <g transform="translate(468, 268)">
+    <rect width="232" height="84" rx="12" fill="#102420" stroke="#18A585" stroke-opacity="0.8"/>
+    <text x="116" y="34" fill="#F4F6F5" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="14" font-weight="600">3. CompressPacked</text>
+    <text x="116" y="54" fill="#A3B5B0" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11">Journal offset + checksum</text>
+    <text x="116" y="70" fill="#4AD2B3" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11">Delete or recycle verified source</text>
+  </g>
 
-  <!-- Compress Lane -->
-  <rect x="40" y="290" width="1120" height="190" class="band" />
-  <rect x="56" y="283" width="228" height="14" class="label-mask" />
-  <text x="62" y="294" class="eyebrow">VERIFY-THEN-DELETE COMPRESS</text>
+  <g transform="translate(734, 268)">
+    <rect width="194" height="84" rx="12" fill="#121C20" stroke="#18A585"/>
+    <text x="97" y="34" fill="#4AD2B3" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="14" font-weight="700">4. Finalize CD</text>
+    <text x="97" y="54" fill="#8FA39E" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11">Write Central Dir + EOCD</text>
+    <text x="97" y="70" fill="#8FA39E" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11">fsync → Finished</text>
+  </g>
 
-  <circle cx="72" cy="388" r="6" class="start-dot" />
-  <line x1="78" y1="388" x2="122" y2="388" class="arrow" marker-end="url(#ah)" />
-
-  <line x1="306" y1="388" x2="386" y2="388" class="arrow" marker-end="url(#ah)" />
-  <rect x="310" y="366" width="72" height="14" class="label-mask" />
-  <text x="346" y="376" text-anchor="middle" class="arrow-label">write plan</text>
-
-  <line x1="600" y1="388" x2="682" y2="388" class="arrow-accent" marker-end="url(#ah-accent)" />
-  <rect x="610" y="366" width="64" height="14" class="label-mask" />
-  <text x="642" y="376" text-anchor="middle" class="arrow-label">pack file</text>
-
-  <!-- Self loop above CompressPacked -->
-  <path d="M 744,354 V 326 Q 744,318 752,318 H 832 Q 840,318 840,326 V 352" class="arrow-accent" marker-end="url(#ah-accent)" />
-  <rect x="692" y="308" width="204" height="14" class="label-mask" />
-  <text x="794" y="318" text-anchor="middle" class="arrow-label">read-back CRC+SHA / delete source</text>
-
-  <line x1="904" y1="388" x2="984" y2="388" class="arrow" marker-end="url(#ah)" />
-  <rect x="908" y="366" width="72" height="14" class="label-mask" />
-  <text x="944" y="376" text-anchor="middle" class="arrow-label">write CD</text>
-
-  <circle cx="1136" cy="388" r="8" class="end-outer" />
-  <circle cx="1136" cy="388" r="4.5" class="end-inner" />
-  <line x1="1110" y1="388" x2="1126" y2="388" class="arrow" marker-end="url(#ah)" />
-
-  <rect x="124" y="354" width="182" height="68" class="state" />
-  <text x="140" y="380" class="node-name">Fresh / Source Scan</text>
-  <text x="140" y="399" class="node-sub">hash sources (CRC32 + SHA)</text>
-
-  <rect x="388" y="354" width="212" height="68" class="state" />
-  <text x="404" y="380" class="node-name">Header + BeginCompress</text>
-  <text x="404" y="399" class="node-sub">write SourceFileInfo; fsync</text>
-
-  <rect x="684" y="354" width="220" height="68" class="state-focal" />
-  <text x="700" y="380" class="node-name">CompressPacked</text>
-  <text x="700" y="399" class="node-sub">verify inside archive -&gt; delete</text>
-
-  <rect x="986" y="354" width="124" height="68" class="state-done" />
-  <text x="1002" y="380" class="node-name">Finished</text>
-  <text x="1002" y="399" class="node-sub">CD + EOCD fsync</text>
+  <line x1="204" y1="310" x2="234" y2="310" stroke="#18A585" stroke-width="1.8" marker-end="url(#smArrow)"/>
+  <line x1="434" y1="310" x2="464" y2="310" stroke="#18A585" stroke-width="1.8" marker-end="url(#smArrow)"/>
+  <line x1="700" y1="310" x2="730" y2="310" stroke="#18A585" stroke-width="1.8" marker-end="url(#smArrow)"/>
 </svg>
