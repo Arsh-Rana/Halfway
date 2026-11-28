@@ -125,6 +125,16 @@ pub enum RecoveryState {
     Finished,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryReport {
+    pub state: RecoveryState,
+    pub direction: String,
+    pub completed_items: Vec<String>,
+    pub remaining_items: Vec<String>,
+    pub bytes_preserved: u64,
+    pub plain_language_summary: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtractSummary {
     pub extracted_count: usize,

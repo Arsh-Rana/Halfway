@@ -43,6 +43,10 @@ Standard archivers require up to **2× disk space**: unpacking a 10 GB archive n
 | Filesystem Space-saver probe (4 MiB write+truncate reclaim check) | **Done** | Local NTFS test + CoW mock fallback test |
 | Differential tests (Fold vs `libarchive`/`bsdtar`, Python `zipfile`, `7z`) | **Done** | Cross-tool SHA-256 tree comparison |
 | Reverse in-place ZIP extraction (Stored, Deflate, UTF-8, bit-3 Data Descriptors) | **Done** | `FakeWorld` + real disk + differential tests |
+| Native `.fold` format (seekable Zstd frames, Reed-Solomon recovery, AES-256-GCM) | **Done** | Encrypted + bit-rot repair + reverse extract tests |
+| Windows Mark-of-the-Web (`:Zone.Identifier`) propagation | **Done** | Real NTFS ADS test on Windows |
+| Nested archive preview (`.zip`, `.tar.gz`, `.fold`) without extracting | **Done** | In-memory recursive preview test |
+| Plain-language crash recovery summary (`RecoveryReport`) | **Done** | `describe_recovery_state` + UI card |
 | ZIP64 extraction (>4 GiB offset, EOCD/Locator/`0x0001` extra field) | **Done** | Sparse >4 GiB virtual `Storage` test |
 | Exact space preflight (`Needs X free, peak Y, saves Z vs normal`) | **Done** | Step-by-step reverse simulation + CLI/UI |
 | Parallel decode + ordered commit, group commit, and rollback lag window | **Done** | `FakeWorld` crash-injection + lag rollback tests |

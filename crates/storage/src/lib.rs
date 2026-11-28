@@ -15,7 +15,9 @@ pub use journal::{
 pub use probe::{
     evaluate_probe_measurements, free_bytes_at, probe_space_saver_support, SpaceSaverProbeResult,
 };
-pub use real::{DirOutput, FileJournal, FileSourceManager, FileStorage};
+pub use real::{
+    read_motw_stream, write_motw_stream, DirOutput, FileJournal, FileSourceManager, FileStorage,
+};
 pub use traits::{Journal, Output, SourceManager, Storage};
 
 #[cfg(test)]
@@ -143,5 +145,27 @@ mod tests {
             evaluate_probe_measurements(100_000_000, 96_000_000, 96_000_000, 4 * 1024 * 1024);
         assert!(!cow_probe.supported);
         assert_eq!(cow_probe.bytes_reclaimed, 0);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_windows_motw_zone_identifier_propagation() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("downloaded.zip");
+        std::fs::write(&archive_path, b"dummy").unwrap();
+        let zone = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+        write_motw_stream(&archive_path, zone).unwrap();
+
+        let out_dir = dir.path().join("extracted");
+        let mut output = DirOutput::with_motw_source(out_dir.clone(), &archive_path);
+        let data = b"extracted executable or doc";
+        let mut h = crc32fast::Hasher::new();
+        h.update(data);
+        output
+            .write_file_atomic(Path::new("payload.txt"), data, h.finalize(), None)
+            .unwrap();
+
+        let propagated = read_motw_stream(&out_dir.join("payload.txt")).unwrap();
+        assert_eq!(propagated, zone);
     }
 }

@@ -24,6 +24,7 @@ pub struct FormatCapabilities {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ArchiveFormat {
+    Fold,
     Zip,
     Zipx,
     SevenZ,
@@ -50,6 +51,14 @@ pub enum ArchiveFormat {
 impl ArchiveFormat {
     pub fn capabilities(&self) -> FormatCapabilities {
         match self {
+            ArchiveFormat::Fold => FormatCapabilities {
+                can_extract: true,
+                can_create: true,
+                space_free_strategy: SpaceFreeStrategy::ReverseTruncate,
+                requires_sandboxed_worker: false,
+                security_warning: None,
+                notes: "Native Fold format: seekable Zstd frames, Reed-Solomon recovery, optional AES-256-GCM".into(),
+            },
             ArchiveFormat::Zip => FormatCapabilities {
                 can_extract: true,
                 can_create: true,
@@ -182,6 +191,9 @@ pub fn detect_format(storage: &dyn Storage) -> Result<ArchiveFormat, EngineError
     let n = storage.read_at(&mut header, 0)?;
     let buf = &header[..n];
 
+    if buf.len() >= 5 && buf.starts_with(b"FOLD\x01") {
+        return Ok(ArchiveFormat::Fold);
+    }
     if buf.len() >= 4 && (buf.starts_with(b"PK\x03\x04") || buf.starts_with(b"PK\x05\x06")) {
         return Ok(ArchiveFormat::Zip);
     }

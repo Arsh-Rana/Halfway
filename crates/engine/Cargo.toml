@@ -9,6 +9,10 @@ storage = { workspace = true }
 crc32fast = { workspace = true }
 sha2 = { workspace = true }
 flate2 = { workspace = true }
+zstd = { workspace = true }
+aes-gcm = { workspace = true }
+pbkdf2 = { workspace = true }
+getrandom = { workspace = true }
 tar = "0.4"
 serde = { workspace = true }
 serde_json = { workspace = true }
