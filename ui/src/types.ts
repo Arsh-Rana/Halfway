@@ -1,6 +1,20 @@
 export type OperationMode = "Safe" | "SpaceSaver" | "MoveOnFinish";
 export type Direction = "extract" | "compress";
+export type ThemePreference = "system" | "dark" | "light";
+export type Screen = "home" | "preflight" | "progress" | "resume" | "done" | "settings";
 export type FileStatus = "waiting" | "decoding" | "verifying" | "done" | "failed";
+
+export interface JobDoneSummary {
+  direction: Direction;
+  count: number;
+  total: number;
+  bytesFreed: number;
+  bytesProcessed: number;
+  duplicatesLinked: number;
+  cancelled: boolean;
+  archiveName: string;
+  targetPath: string;
+}
 
 export interface FileRowState {
   status: FileStatus;

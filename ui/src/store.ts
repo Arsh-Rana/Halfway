@@ -6,16 +6,30 @@ import {
   DropInspectionResult,
   DroppedItemInfo,
   FileRowState,
+  JobDoneSummary,
   OperationMode,
   ProgressEvent,
   RecoveryReport,
+  Screen,
   SpaceSaverProbeResult,
   StartupRecoveryInfo,
+  ThemePreference,
 } from "./types";
 
+export function detectSystemTheme(): "dark" | "light" {
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  }
+  return "dark";
+}
+
 interface FoldStore {
+  screen: Screen;
+  screenStack: Screen[];
   direction: Direction;
   mode: OperationMode;
+  defaultMode: OperationMode;
+  themePreference: ThemePreference;
   theme: "dark" | "light";
   archivePath: string;
   destDir: string;
@@ -34,10 +48,16 @@ interface FoldStore {
   startupRecovery: StartupRecoveryInfo | null;
   progress: ProgressEvent | null;
   isRunning: boolean;
+  lastSummary: JobDoneSummary | null;
   statusMessage: string;
 
+  setScreen: (screen: Screen, push?: boolean) => void;
+  goBackScreen: () => Screen;
   setDirection: (d: Direction) => void;
   setMode: (m: OperationMode) => void;
+  setDefaultMode: (m: OperationMode) => void;
+  setThemePreference: (pref: ThemePreference) => void;
+  syncSystemTheme: () => void;
   toggleTheme: () => void;
   setArchivePath: (p: string) => void;
   setDestDir: (p: string) => void;
@@ -54,13 +74,18 @@ interface FoldStore {
   setStartupRecovery: (r: StartupRecoveryInfo | null) => void;
   setProgress: (p: ProgressEvent | null) => void;
   setIsRunning: (b: boolean) => void;
+  setLastSummary: (s: JobDoneSummary | null) => void;
   setStatusMessage: (s: string) => void;
 }
 
-export const useFoldStore = create<FoldStore>((set) => ({
+export const useFoldStore = create<FoldStore>((set, get) => ({
+  screen: "home",
+  screenStack: [],
   direction: "extract",
   mode: "Safe",
-  theme: "dark",
+  defaultMode: "Safe",
+  themePreference: "system",
+  theme: detectSystemTheme(),
   archivePath: "",
   destDir: "",
   sourceDir: "",
@@ -78,11 +103,47 @@ export const useFoldStore = create<FoldStore>((set) => ({
   startupRecovery: null,
   progress: null,
   isRunning: false,
+  lastSummary: null,
   statusMessage: "Drop an archive or folder to get started.",
+
+  setScreen: (nextScreen, push = true) =>
+    set((s) => {
+      if (s.screen === nextScreen) return s;
+      const nextStack = push ? [...s.screenStack, s.screen] : s.screenStack;
+      return { screen: nextScreen, screenStack: nextStack };
+    }),
+
+  goBackScreen: () => {
+    const { screenStack, screen } = get();
+    if (screenStack.length === 0) {
+      if (screen !== "home") {
+        set({ screen: "home" });
+        return "home";
+      }
+      return "home";
+    }
+    const prev = screenStack[screenStack.length - 1];
+    set({ screen: prev, screenStack: screenStack.slice(0, -1) });
+    return prev;
+  },
 
   setDirection: (direction) => set({ direction }),
   setMode: (mode) => set({ mode }),
-  toggleTheme: () => set((s) => ({ theme: s.theme === "dark" ? "light" : "dark" })),
+  setDefaultMode: (defaultMode) => set({ defaultMode, mode: defaultMode }),
+  setThemePreference: (themePreference) =>
+    set({
+      themePreference,
+      theme: themePreference === "system" ? detectSystemTheme() : themePreference,
+    }),
+  syncSystemTheme: () =>
+    set((s) =>
+      s.themePreference === "system" ? { theme: detectSystemTheme() } : s
+    ),
+  toggleTheme: () =>
+    set((s) => {
+      const next = s.theme === "dark" ? "light" : "dark";
+      return { theme: next, themePreference: next };
+    }),
   setArchivePath: (archivePath) => set({ archivePath }),
   setDestDir: (destDir) => set({ destDir }),
   setSourceDir: (sourceDir) => set({ sourceDir }),
@@ -140,6 +201,9 @@ export const useFoldStore = create<FoldStore>((set) => ({
       progress: null,
       fileStatuses: {},
       recoveryReport: null,
+      lastSummary: null,
+      screen: "home",
+      screenStack: [],
       statusMessage: "Drop an archive or folder to get started.",
     }),
   setSpaceSaverProbe: (spaceSaverProbe) =>
@@ -200,5 +264,6 @@ export const useFoldStore = create<FoldStore>((set) => ({
       };
     }),
   setIsRunning: (isRunning) => set({ isRunning }),
+  setLastSummary: (lastSummary) => set({ lastSummary }),
   setStatusMessage: (statusMessage) => set({ statusMessage }),
 }));

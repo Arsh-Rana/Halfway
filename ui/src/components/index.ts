@@ -14,6 +14,8 @@ export { ResumeCard } from "./ResumeCard";
 export type { ResumeCardProps } from "./ResumeCard";
 export { FileStatusGlyph } from "./FileStatusGlyph";
 export type { FileStatusGlyphProps } from "./FileStatusGlyph";
+export { FreedCounter } from "./FreedCounter";
+export type { FreedCounterProps } from "./FreedCounter";
 export { HoldToConfirmButton } from "./HoldToConfirmButton";
 export type { HoldToConfirmButtonProps } from "./HoldToConfirmButton";
 export { JournalIndicator } from "./JournalIndicator";

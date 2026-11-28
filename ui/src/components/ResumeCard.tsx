@@ -8,6 +8,7 @@ import { StartupRecoveryInfo } from "../types";
 export interface ResumeCardProps {
   recovery: StartupRecoveryInfo;
   disabled?: boolean;
+  hideActions?: boolean;
   onResume: () => void;
   onStopAndKeep: () => void;
   className?: string;
@@ -23,6 +24,7 @@ function formatBytes(bytes: number): string {
 export function ResumeCard({
   recovery,
   disabled = false,
+  hideActions = false,
   onResume,
   onStopAndKeep,
   className = "",
@@ -105,20 +107,22 @@ export function ResumeCard({
         </div>
       )}
 
-      <div className="row wrap">
-        <Button
-          size="sm"
-          variant="caution"
-          disabled={disabled}
-          icon={<RotateCcw size={16} strokeWidth={1.5} />}
-          onClick={onResume}
-        >
-          Resume
-        </Button>
-        <Button size="sm" disabled={disabled} onClick={onStopAndKeep}>
-          Stop and keep what's done
-        </Button>
-      </div>
+      {!hideActions && (
+        <div className="row wrap">
+          <Button
+            size="sm"
+            variant="caution"
+            disabled={disabled}
+            icon={<RotateCcw size={16} strokeWidth={1.5} />}
+            onClick={onResume}
+          >
+            Resume
+          </Button>
+          <Button size="sm" disabled={disabled} onClick={onStopAndKeep}>
+            Stop and keep what's done
+          </Button>
+        </div>
+      )}
     </Card>
   );
 }

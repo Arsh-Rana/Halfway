@@ -5,11 +5,13 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Archive,
+  ArrowLeft,
+  Check,
   FolderOutput,
-  Moon,
   Pause,
   Play,
-  Sun,
+  RotateCcw,
+  Settings,
   X,
 } from "lucide-react";
 import {
@@ -18,6 +20,7 @@ import {
   Card,
   DropZone,
   FileStatusGlyph,
+  FreedCounter,
   HoldToConfirmButton,
   JournalIndicator,
   ModeSegmentedControl,
@@ -27,42 +30,97 @@ import {
   SpaceBar,
   detectMagicFromBytes,
 } from "./components";
+import { formatSpaceBytes } from "./components/SpaceBar";
+import { applyDemoFromQuery } from "./demoFixtures";
 import { useFoldStore } from "./store";
 import {
   ArchiveOverview,
   DropInspectionResult,
   DroppedItemInfo,
+  OperationMode,
   ProgressEvent,
   RecoveryReport,
+  Screen,
   SpaceSaverProbeResult,
   StartupRecoveryInfo,
+  ThemePreference,
 } from "./types";
 
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  const i = Math.floor(Math.log(bytes) / Math.log(1024));
-  return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 2)} ${units[i]}`;
-}
+const formatBytes = formatSpaceBytes;
+
+const SCREEN_TITLES: Record<Screen, string> = {
+  home: "Fold",
+  preflight: "Preflight",
+  progress: "Progress",
+  resume: "Resume",
+  done: "Summary",
+  settings: "Settings",
+};
 
 export default function App() {
   const store = useFoldStore();
   const [nativeDragOver, setNativeDragOver] = useState(false);
+  const [pausedReason, setPausedReason] = useState<string | null>(null);
+  const [showManualPaths, setShowManualPaths] = useState(false);
+  const [isCompactPhone, setIsCompactPhone] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth <= 600 : false
+  );
   const listParentRef = useRef<HTMLDivElement>(null);
 
   const entries = store.overview?.entries ?? [];
+  const rowHeight = isCompactPhone ? 36 : 28;
   const rowVirtualizer = useVirtualizer({
     count: entries.length,
     getScrollElement: () => listParentRef.current,
-    estimateSize: () => 28,
+    estimateSize: () => rowHeight,
     overscan: 10,
   });
+
+  function navigateTo(nextScreen: Screen) {
+    if (useFoldStore.getState().screen === nextScreen) return;
+    store.setScreen(nextScreen, true);
+    if (typeof window !== "undefined") {
+      window.history.pushState({ screen: nextScreen }, "");
+    }
+  }
+
+  function handleBack() {
+    if (store.screen === "home") return;
+    if (typeof window !== "undefined" && window.history.state?.screen) {
+      window.history.back();
+    } else {
+      store.goBackScreen();
+    }
+  }
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", store.theme);
   }, [store.theme]);
 
   useEffect(() => {
+    const mqTheme = window.matchMedia("(prefers-color-scheme: light)");
+    const onThemeChange = () => store.syncSystemTheme();
+    mqTheme.addEventListener("change", onThemeChange);
+
+    const onResize = () => setIsCompactPhone(window.innerWidth <= 600);
+    window.addEventListener("resize", onResize);
+
+    const onPopState = () => {
+      store.goBackScreen();
+    };
+    window.addEventListener("popstate", onPopState);
+
+    return () => {
+      mqTheme.removeEventListener("change", onThemeChange);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("popstate", onPopState);
+    };
+  }, []);
+
+  useEffect(() => {
+    const isDemo = applyDemoFromQuery();
+    if (isDemo) return;
+
     let unlistenProgress: (() => void) | null = null;
     let unlistenJobState: (() => void) | null = null;
     let unlistenDragDrop: (() => void) | null = null;
@@ -79,17 +137,24 @@ export default function App() {
       listen<{ state: string; reason?: string | null }>("fold://job-state", (event) => {
         const { state, reason } = event.payload;
         if (state === "running") {
+          setPausedReason(null);
           store.setIsRunning(true);
+          navigateTo("progress");
         } else {
           store.setIsRunning(false);
           if (state === "paused") {
+            setPausedReason(reason ?? "Paused safely.");
             if (reason) store.setStatusMessage(reason);
             invoke<StartupRecoveryInfo | null>("check_startup_recovery")
               .then((info) => {
-                if (info) store.setStartupRecovery(info);
+                if (info) {
+                  store.setStartupRecovery(info);
+                  navigateTo("resume");
+                }
               })
               .catch(() => {});
           } else if (state === "finished") {
+            setPausedReason(null);
             store.setStartupRecovery(null);
             store.setRecoveryReport(null);
           }
@@ -130,6 +195,7 @@ export default function App() {
         .then((info) => {
           if (info) {
             store.setStartupRecovery(info);
+            navigateTo("resume");
           }
         })
         .catch(() => {});
@@ -145,7 +211,7 @@ export default function App() {
   }, []);
 
   async function handleInspect() {
-    if (!store.archivePath) return;
+    if (!store.archivePath.trim()) return;
     try {
       const overview = await invoke<ArchiveOverview>("inspect_archive", {
         archivePath: store.archivePath,
@@ -165,6 +231,7 @@ export default function App() {
           ? `${overview.dry_run.preflight_summary} (${overview.format}, ${overview.entries.length} entries)`
           : `${overview.format}, ${overview.entries.length} entries — ${overview.capabilities.notes}`
       );
+      navigateTo(startupRec ? "resume" : "preflight");
     } catch (err) {
       store.setStatusMessage(`Inspect error: ${String(err)}`);
     }
@@ -186,9 +253,17 @@ export default function App() {
   }
 
   async function executeJob() {
+    setPausedReason(null);
     store.setIsRunning(true);
     store.setProgress(null);
     store.resetFileStatuses();
+    navigateTo("progress");
+
+    const archName =
+      store.archivePath.split(/[/\\]/).pop() ||
+      store.droppedItems[0]?.name ||
+      "Archive";
+
     try {
       if (store.direction === "extract") {
         const sel =
@@ -197,8 +272,11 @@ export default function App() {
             : null;
         const summary = await invoke<{
           extracted_count: number;
+          total_entries: number;
+          bytes_extracted: number;
           bytes_freed: number;
           cancelled: boolean;
+          duplicates_linked: number;
         }>("run_extract", {
           archivePath: store.archivePath,
           destDir: store.destDir,
@@ -206,14 +284,30 @@ export default function App() {
           selectedIndices: sel,
           enableDedup: store.enableDedup,
         });
+        store.setLastSummary({
+          direction: "extract",
+          count: summary.extracted_count,
+          total: summary.total_entries || entries.length || summary.extracted_count,
+          bytesFreed: summary.bytes_freed,
+          bytesProcessed: summary.bytes_extracted,
+          duplicatesLinked: summary.duplicates_linked ?? 0,
+          cancelled: summary.cancelled,
+          archiveName: archName,
+          targetPath: store.destDir,
+        });
         store.setStatusMessage(
           summary.cancelled
-            ? `Cancelled. Extracted ${summary.extracted_count} files, freed ${formatBytes(summary.bytes_freed)}. Archive intact.`
+            ? `Paused/cancelled. Extracted ${summary.extracted_count} files, freed ${formatBytes(summary.bytes_freed)}.`
             : `Extracted ${summary.extracted_count} files. Freed ${formatBytes(summary.bytes_freed)}.`
         );
+        if (!summary.cancelled) {
+          navigateTo("done");
+        }
       } else {
         const summary = await invoke<{
           packed_count: number;
+          total_sources: number;
+          archive_bytes: number;
           bytes_freed: number;
           cancelled: boolean;
         }>("run_compress", {
@@ -223,11 +317,25 @@ export default function App() {
           useRecycleBin: store.useRecycleBin,
           compressionLevel: 6,
         });
+        store.setLastSummary({
+          direction: "compress",
+          count: summary.packed_count,
+          total: summary.total_sources || summary.packed_count,
+          bytesFreed: summary.bytes_freed,
+          bytesProcessed: summary.archive_bytes,
+          duplicatesLinked: 0,
+          cancelled: summary.cancelled,
+          archiveName: archName,
+          targetPath: store.archivePath,
+        });
         store.setStatusMessage(
           summary.cancelled
-            ? `Cancelled. Packed ${summary.packed_count} files, freed ${formatBytes(summary.bytes_freed)}.`
+            ? `Paused/cancelled. Packed ${summary.packed_count} files, freed ${formatBytes(summary.bytes_freed)}.`
             : `Packed ${summary.packed_count} files. Freed ${formatBytes(summary.bytes_freed)}.`
         );
+        if (!summary.cancelled) {
+          navigateTo("done");
+        }
       }
     } catch (err) {
       store.setStatusMessage(`Error: ${String(err)}`);
@@ -239,26 +347,74 @@ export default function App() {
   async function handleResume() {
     const rec = store.startupRecovery;
     const archivePath = rec?.archive_path || store.archivePath;
-    const targetDir = rec?.target_dir || (store.direction === "extract" ? store.destDir : store.sourceDir);
-    const direction = rec?.direction || store.direction;
+    const targetDir =
+      rec?.target_dir || (store.direction === "extract" ? store.destDir : store.sourceDir);
+    const direction = (rec?.direction || store.direction) as "extract" | "compress";
+    const total = rec ? rec.completed_count + rec.remaining_count : entries.length;
 
+    setPausedReason(null);
     store.setIsRunning(true);
     store.resetFileStatuses();
+    navigateTo("progress");
     try {
       if (direction === "extract") {
-        await invoke("run_resume_extract", {
+        const summary = await invoke<{
+          extracted_count: number;
+          total_entries: number;
+          bytes_extracted: number;
+          bytes_freed: number;
+          cancelled: boolean;
+          duplicates_linked: number;
+        }>("run_resume_extract", {
           archivePath,
           destDir: targetDir,
         });
+        if (!summary.cancelled) {
+          store.setStartupRecovery(null);
+          store.setRecoveryReport(null);
+          store.setLastSummary({
+            direction: "extract",
+            count: summary.extracted_count,
+            total: summary.total_entries || total,
+            bytesFreed: summary.bytes_freed,
+            bytesProcessed: summary.bytes_extracted,
+            duplicatesLinked: summary.duplicates_linked ?? 0,
+            cancelled: false,
+            archiveName: rec?.archive_name || "Archive",
+            targetPath: targetDir,
+          });
+          store.setStatusMessage("Resumed and completed.");
+          navigateTo("done");
+        }
       } else {
-        await invoke("run_resume_compress", {
+        const summary = await invoke<{
+          packed_count: number;
+          total_sources: number;
+          archive_bytes: number;
+          bytes_freed: number;
+          cancelled: boolean;
+        }>("run_resume_compress", {
           sourceDir: targetDir,
           archivePath,
         });
+        if (!summary.cancelled) {
+          store.setStartupRecovery(null);
+          store.setRecoveryReport(null);
+          store.setLastSummary({
+            direction: "compress",
+            count: summary.packed_count,
+            total: summary.total_sources || total,
+            bytesFreed: summary.bytes_freed,
+            bytesProcessed: summary.archive_bytes,
+            duplicatesLinked: 0,
+            cancelled: false,
+            archiveName: rec?.archive_name || "Archive",
+            targetPath: archivePath,
+          });
+          store.setStatusMessage("Resumed and completed.");
+          navigateTo("done");
+        }
       }
-      store.setStartupRecovery(null);
-      store.setRecoveryReport(null);
-      store.setStatusMessage("Resumed and completed.");
     } catch (err) {
       store.setStatusMessage(`Resume failed: ${String(err)}`);
     } finally {
@@ -275,9 +431,21 @@ export default function App() {
       const kept = await invoke<number>("stop_and_keep_done", { archivePath });
       store.setStartupRecovery(null);
       store.setRecoveryReport(null);
+      store.setLastSummary({
+        direction: (rec?.direction as "extract" | "compress") ?? "extract",
+        count: kept,
+        total: rec ? rec.completed_count + rec.remaining_count : kept,
+        bytesFreed: rec?.bytes_freed ?? 0,
+        bytesProcessed: rec?.report.bytes_preserved ?? 0,
+        duplicatesLinked: 0,
+        cancelled: true,
+        archiveName: rec?.archive_name || "Archive",
+        targetPath: rec?.target_dir || store.destDir,
+      });
       store.setStatusMessage(
         `Stopped cleanly. Kept ${kept} verified file(s); remaining entries intact.`
       );
+      navigateTo("done");
     } catch (err) {
       store.setStatusMessage(`Stop failed: ${String(err)}`);
     } finally {
@@ -311,6 +479,10 @@ export default function App() {
           archivePath: firstArchive.path,
         }).catch(() => null);
         if (rec) store.setRecoveryReport(rec);
+        if (startupRec) {
+          navigateTo("resume");
+          return;
+        }
       }
       if (inspection.overview?.dry_run) {
         store.setStatusMessage(inspection.overview.dry_run.preflight_summary);
@@ -323,6 +495,9 @@ export default function App() {
             ? `${rejectedCount} item(s) rejected.`
             : `${inspection.items.length} item(s) inspected.`
         );
+      }
+      if (inspection.items.some((i) => i.accepted)) {
+        navigateTo("preflight");
       }
     } catch (err) {
       store.setStatusMessage(`Inspect error: ${String(err)}`);
@@ -370,11 +545,11 @@ export default function App() {
     }
 
     const firstAcceptedArchive = items.find((i) => i.accepted && i.kind === "archive");
-    const compressAccepted = items.filter((i) => i.accepted && (i.kind !== "archive" || intent === "compress"));
+    const compressAccepted = items.filter(
+      (i) => i.accepted && (i.kind !== "archive" || intent === "compress")
+    );
     const compressBytes = compressAccepted.reduce((acc, i) => acc + i.size, 0);
-
-    const suggestedDirection =
-      intent ?? (firstAcceptedArchive ? "extract" : "compress");
+    const suggestedDirection = intent ?? (firstAcceptedArchive ? "extract" : "compress");
 
     store.setDropInspection({
       items,
@@ -397,6 +572,9 @@ export default function App() {
         ? `${items.filter((i) => !i.accepted).length} item(s) rejected.`
         : `${items.length} item(s) ready. Review dry-run summary before starting.`
     );
+    if (items.some((i) => i.accepted)) {
+      navigateTo("preflight");
+    }
   }
 
   function handleDrop(e: React.DragEvent<HTMLDivElement>) {
@@ -409,12 +587,6 @@ export default function App() {
 
   const dryRun = store.overview?.dry_run ?? null;
   const compressDryRun = store.compressDryRun;
-  const isEmptyState =
-    store.droppedItems.length === 0 &&
-    !store.overview &&
-    !store.compressDryRun &&
-    !store.archivePath.trim() &&
-    !store.sourceDir.trim();
   const destructiveSentence =
     store.direction === "extract"
       ? store.mode === "SpaceSaver"
@@ -429,114 +601,207 @@ export default function App() {
       ? Math.round((store.progress.done / store.progress.total) * 100)
       : 0;
 
+  const hasBottomBar = store.screen !== "home" && store.screen !== "settings";
+
   return (
-    <div className="app-shell" onDragOver={(e) => e.preventDefault()} onDrop={handleDrop}>
+    <div
+      className={`app-shell ${hasBottomBar ? "app-shell--with-bar" : ""}`.trim()}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={handleDrop}
+    >
       <header className="topbar">
         <div className="brand">
-          <Archive size={16} strokeWidth={1.5} />
-          <h1>Fold</h1>
-          {store.overview && <Badge tone="accent">{store.overview.format}</Badge>}
+          {store.screen !== "home" ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="fold-icon-btn"
+              aria-label="Go back"
+              onClick={handleBack}
+              icon={<ArrowLeft size={18} strokeWidth={1.5} />}
+            />
+          ) : (
+            <Archive size={18} strokeWidth={1.5} />
+          )}
+          <h1>{SCREEN_TITLES[store.screen]}</h1>
+          {store.screen === "preflight" && store.overview && (
+            <Badge tone="accent">{store.overview.format}</Badge>
+          )}
         </div>
         <div className="row">
-          <div className="tabs">
-            <Button
-              size="sm"
-              variant={store.direction === "extract" ? "primary" : "default"}
-              icon={<FolderOutput size={16} strokeWidth={1.5} />}
-              onClick={() => store.setDirection("extract")}
-            >
-              Extract
-            </Button>
-            <Button
-              size="sm"
-              variant={store.direction === "compress" ? "primary" : "default"}
-              icon={<Archive size={16} strokeWidth={1.5} />}
-              onClick={() => store.setDirection("compress")}
-            >
-              Compress
-            </Button>
-          </div>
+          {store.screen === "home" && (
+            <div className="tabs" role="group" aria-label="Operation direction">
+              <Button
+                size="sm"
+                variant={store.direction === "extract" ? "primary" : "default"}
+                icon={<FolderOutput size={16} strokeWidth={1.5} />}
+                onClick={() => store.setDirection("extract")}
+              >
+                Extract
+              </Button>
+              <Button
+                size="sm"
+                variant={store.direction === "compress" ? "primary" : "default"}
+                icon={<Archive size={16} strokeWidth={1.5} />}
+                onClick={() => store.setDirection("compress")}
+              >
+                Compress
+              </Button>
+            </div>
+          )}
           <Button
             size="sm"
-            variant="ghost"
-            onClick={store.toggleTheme}
-            aria-label="Toggle theme"
-            icon={
-              store.theme === "dark" ? (
-                <Sun size={16} strokeWidth={1.5} />
-              ) : (
-                <Moon size={16} strokeWidth={1.5} />
-              )
+            variant={store.screen === "settings" ? "primary" : "ghost"}
+            className="fold-icon-btn"
+            aria-label="Open settings"
+            onClick={() =>
+              store.screen === "settings" ? handleBack() : navigateTo("settings")
             }
+            icon={<Settings size={18} strokeWidth={1.5} />}
           />
         </div>
       </header>
 
-      {store.startupRecovery && (
-        <ResumeCard
-          recovery={store.startupRecovery}
-          disabled={store.isRunning}
-          onResume={() => void handleResume()}
-          onStopAndKeep={() => void handleStopAndKeep()}
-        />
-      )}
+      <main className="app-main">
+        {store.screen === "home" && (
+          <>
+            {store.startupRecovery && (
+              <Card tone="caution" compact title="Interrupted job found">
+                <p className="body-sm">
+                  {store.startupRecovery.report.plain_language_summary}
+                </p>
+                <Button
+                  size="sm"
+                  variant="caution"
+                  icon={<RotateCcw size={16} strokeWidth={1.5} />}
+                  onClick={() => navigateTo("resume")}
+                >
+                  Open recovery ({store.startupRecovery.archive_name})
+                </Button>
+              </Card>
+            )}
 
-      {isEmptyState ? (
-        <DropZone
-          onFilesSelected={(files, intent) => void handleFilesSelected(files, intent)}
-          externalDragOver={nativeDragOver}
-          disabled={store.isRunning}
-        />
-      ) : (
-        <>
-          {store.droppedItems.length > 0 && (
+            <DropZone
+              onFilesSelected={(files, intent) => void handleFilesSelected(files, intent)}
+              externalDragOver={nativeDragOver}
+              disabled={store.isRunning}
+            />
+
             <Card
-              title={`Dropped Items (${store.droppedItems.length})`}
+              title="Manual path"
               compact
               headerRight={
-                <Button size="sm" variant="ghost" onClick={store.clearDropped} disabled={store.isRunning}>
-                  Clear
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setShowManualPaths((v) => !v)}
+                >
+                  {showManualPaths ? "Hide" : "Show"}
                 </Button>
               }
             >
-              <div className="dropped-list">
-                {store.droppedItems.map((item) => (
-                  <div key={`${item.path}-${item.name}`} className="dropped-row">
-                    <Mono truncate className="dropped-row__name">
-                      {item.name}
-                    </Mono>
-                    <Mono muted className="dropped-row__type">
-                      {item.detected_type}
-                    </Mono>
-                    {!item.accepted && item.rejection_reason && (
-                      <span
-                        className="dropped-row__reason fold-mono fold-mono--truncate"
-                        title={item.rejection_reason}
-                      >
-                        {item.rejection_reason}
-                      </span>
-                    )}
-                    <Mono muted className="dropped-row__size">
-                      {formatBytes(item.size)}
-                    </Mono>
+              {showManualPaths ? (
+                <>
+                  <div className="field">
+                    <label className="field__label" htmlFor="home-archive-path">
+                      Archive path or URI
+                    </label>
+                    <input
+                      id="home-archive-path"
+                      type="text"
+                      className="input mono"
+                      placeholder="/sdcard/Download/bundle.zip"
+                      value={store.archivePath}
+                      onChange={(e) => store.setArchivePath(e.target.value)}
+                    />
                   </div>
-                ))}
-              </div>
+                  <div className="field">
+                    <label className="field__label" htmlFor="home-target-path">
+                      {store.direction === "extract" ? "Destination folder" : "Source folder"}
+                    </label>
+                    <input
+                      id="home-target-path"
+                      type="text"
+                      className="input mono"
+                      placeholder="/sdcard/Extracted"
+                      value={store.direction === "extract" ? store.destDir : store.sourceDir}
+                      onChange={(e) =>
+                        store.direction === "extract"
+                          ? store.setDestDir(e.target.value)
+                          : store.setSourceDir(e.target.value)
+                      }
+                    />
+                  </div>
+                  <Button
+                    variant="primary"
+                    disabled={store.isRunning || !store.archivePath.trim()}
+                    onClick={() => void handleInspect()}
+                  >
+                    Inspect archive
+                  </Button>
+                </>
+              ) : (
+                <p className="body-sm">
+                  Pick an archive or files above, or expand to enter a file path or SAF URI directly.
+                </p>
+              )}
             </Card>
-          )}
+          </>
+        )}
 
-          {(dryRun || compressDryRun) && (
-            <Card title="Dry Run Summary" compact>
+        {store.screen === "preflight" && (
+          <>
+            {store.droppedItems.length > 0 && (
+              <Card
+                title={`Selected (${store.droppedItems.length})`}
+                compact
+                headerRight={
+                  <Button size="sm" variant="ghost" onClick={store.clearDropped} disabled={store.isRunning}>
+                    Clear
+                  </Button>
+                }
+              >
+                <div className="dropped-list">
+                  {store.droppedItems.map((item) => (
+                    <div key={`${item.path}-${item.name}`} className="dropped-row">
+                      <Mono truncate className="dropped-row__name">
+                        {item.name}
+                      </Mono>
+                      <Mono muted className="dropped-row__type">
+                        {item.detected_type}
+                      </Mono>
+                      {!item.accepted && item.rejection_reason && (
+                        <span
+                          className="dropped-row__reason fold-mono fold-mono--truncate"
+                          title={item.rejection_reason}
+                        >
+                          {item.rejection_reason}
+                        </span>
+                      )}
+                      <Mono muted className="dropped-row__size">
+                        {formatBytes(item.size)}
+                      </Mono>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            )}
+
+            <Card title="Exact Space Preflight" compact>
               <p className="body-sm">
-                {dryRun ? dryRun.preflight_summary : compressDryRun?.summary}
+                {dryRun
+                  ? dryRun.preflight_summary
+                  : compressDryRun?.summary ?? "Review space requirements and mode before starting."}
               </p>
               <div className="dry-run-grid">
                 <div className="dry-run-cell">
                   <span className="field__label">Files</span>
-                  <Mono>{String(dryRun ? dryRun.file_count : compressDryRun?.file_count ?? 0)}</Mono>
+                  <Mono>
+                    {String(dryRun ? dryRun.file_count : compressDryRun?.file_count ?? entries.length)}
+                  </Mono>
                 </div>
                 <div className="dry-run-cell">
-                  <span className="field__label">Size</span>
+                  <span className="field__label">Archive / Uncompressed</span>
                   <Mono>
                     {dryRun
                       ? `${formatBytes(dryRun.archive_bytes)} / ${formatBytes(dryRun.total_uncompressed)}`
@@ -544,270 +809,408 @@ export default function App() {
                   </Mono>
                 </div>
                 <div className="dry-run-cell">
-                  <span className="field__label">Peak space (Space-saver vs normal)</span>
+                  <span className="field__label">Needs free (Space-saver)</span>
                   <Mono>
                     {dryRun
-                      ? `${formatBytes(dryRun.peak_bytes_space_saver)} vs ${formatBytes(dryRun.peak_bytes_normal)}`
+                      ? `${formatBytes(dryRun.needs_extra_free_bytes)} extra (${formatBytes(dryRun.space_needed_space_saver)} min)`
+                      : formatBytes(compressDryRun?.peak_bytes_space_saver ?? 0)}
+                  </Mono>
+                </div>
+                <div className="dry-run-cell">
+                  <span className="field__label">Saves vs normal (2x)</span>
+                  <Mono>
+                    {dryRun
+                      ? `${formatBytes(dryRun.saves_bytes_vs_normal)} (${formatBytes(dryRun.peak_bytes_space_saver)} vs ${formatBytes(dryRun.peak_bytes_normal)})`
                       : `${formatBytes(compressDryRun?.peak_bytes_space_saver ?? 0)} vs ${formatBytes(compressDryRun?.peak_bytes_normal ?? 0)}`}
                   </Mono>
                 </div>
               </div>
             </Card>
-          )}
 
-          <Card title={store.direction === "extract" ? "Extract Archive" : "Compress Directory"}>
-        <div className="field">
-          <label className="field__label">Archive path</label>
-          <div className="row">
-            <input
-              type="text"
-              className="input mono"
-              placeholder="D:\archives\bundle.zip"
-              value={store.archivePath}
-              onChange={(e) => store.setArchivePath(e.target.value)}
-            />
-            {store.direction === "extract" && (
-              <Button onClick={handleInspect} disabled={store.isRunning}>
-                Inspect
-              </Button>
-            )}
-          </div>
-        </div>
+            <Card title="Mode & Destination" compact>
+              <div className="field">
+                <span className="field__label">Mode</span>
+                <ModeSegmentedControl
+                  value={store.mode}
+                  onChange={store.setMode}
+                  direction={store.direction}
+                  spaceSaverProbe={store.spaceSaverProbe}
+                  disabled={store.isRunning}
+                />
+              </div>
 
-        {store.direction === "extract" ? (
-          <div className="field">
-            <label className="field__label">Destination directory</label>
-            <input
-              type="text"
-              className="input mono"
-              placeholder="D:\extracted"
-              value={store.destDir}
-              onChange={(e) => store.setDestDir(e.target.value)}
-            />
-          </div>
-        ) : (
-          <div className="field">
-            <label className="field__label">Source directory</label>
-            <input
-              type="text"
-              className="input mono"
-              placeholder="D:\folder-to-pack"
-              value={store.sourceDir}
-              onChange={(e) => store.setSourceDir(e.target.value)}
-              onBlur={(e) => void handleProbePath(e.target.value)}
-            />
-          </div>
+              <div className="field">
+                <label className="field__label" htmlFor="preflight-target">
+                  {store.direction === "extract" ? "Destination folder" : "Output archive"}
+                </label>
+                <input
+                  id="preflight-target"
+                  type="text"
+                  className="input mono"
+                  placeholder={store.direction === "extract" ? "content://tree/..." : "bundle.zip"}
+                  value={store.direction === "extract" ? store.destDir : store.archivePath}
+                  onChange={(e) =>
+                    store.direction === "extract"
+                      ? store.setDestDir(e.target.value)
+                      : store.setArchivePath(e.target.value)
+                  }
+                  onBlur={(e) => void handleProbePath(e.target.value)}
+                />
+              </div>
+
+              <div className="options-row">
+                {store.direction === "compress" ? (
+                  <label className="checkbox">
+                    <input
+                      type="checkbox"
+                      checked={store.useRecycleBin}
+                      onChange={(e) => store.setUseRecycleBin(e.target.checked)}
+                    />
+                    <span>Move originals to Recycle Bin before final delete</span>
+                  </label>
+                ) : (
+                  <label className="checkbox">
+                    <input
+                      type="checkbox"
+                      checked={store.enableDedup}
+                      onChange={(e) => store.setEnableDedup(e.target.checked)}
+                    />
+                    <span>Deduplicate identical files via hard-link</span>
+                  </label>
+                )}
+              </div>
+
+              {store.mode !== "Safe" && (
+                <div className="destructive-summary">
+                  <p className="destructive-summary__sentence">{destructiveSentence}</p>
+                  <ul className="destructive-summary__list">
+                    <li>
+                      <span className="destructive-summary__key">Files</span>
+                      <Mono>
+                        {dryRun
+                          ? dryRun.file_count.toLocaleString()
+                          : String(entries.length || compressDryRun?.file_count || 0)}
+                      </Mono>
+                    </li>
+                    <li>
+                      <span className="destructive-summary__key">Size</span>
+                      <Mono>
+                        {dryRun
+                          ? `${formatBytes(dryRun.archive_bytes)} / ${formatBytes(dryRun.total_uncompressed)}`
+                          : formatBytes(compressDryRun?.total_source_bytes ?? 0)}
+                      </Mono>
+                    </li>
+                    <li>
+                      <span className="destructive-summary__key">Peak</span>
+                      <Mono>
+                        {dryRun
+                          ? store.mode === "SpaceSaver"
+                            ? `${formatBytes(dryRun.peak_bytes_space_saver)} vs ${formatBytes(dryRun.peak_bytes_normal)}`
+                            : formatBytes(dryRun.peak_bytes_normal)
+                          : formatBytes(compressDryRun?.peak_bytes_space_saver ?? 0)}
+                      </Mono>
+                    </li>
+                  </ul>
+                </div>
+              )}
+            </Card>
+          </>
         )}
 
-        <div className="field">
-          <span className="field__label">Mode</span>
-          <ModeSegmentedControl
-            value={store.mode}
-            onChange={store.setMode}
-            direction={store.direction}
-            spaceSaverProbe={store.spaceSaverProbe}
-            disabled={store.isRunning}
-          />
-        </div>
-
-        <div className="options-row">
-          {store.direction === "compress" && (
-            <label className="checkbox">
-              <input
-                type="checkbox"
-                checked={store.useRecycleBin}
-                onChange={(e) => store.setUseRecycleBin(e.target.checked)}
+        {store.screen === "progress" && (
+          <>
+            <Card title="Disk & Progress" compact>
+              <FreedCounter
+                progress={store.progress}
+                journalSeq={store.journalSeq}
+                journalPulseKey={store.journalPulseKey}
+                paused={Boolean(pausedReason)}
+                pauseReason={pausedReason}
               />
-              <span>Move originals to Recycle Bin before final delete</span>
-            </label>
-          )}
-          {store.direction === "extract" && (
-            <label className="checkbox">
-              <input
-                type="checkbox"
-                checked={store.enableDedup}
-                onChange={(e) => store.setEnableDedup(e.target.checked)}
+              <SpaceBar
+                progress={store.progress}
+                totalJobBytes={store.overview?.dry_run?.archive_bytes ?? 0}
+                direction={store.direction}
               />
-              <span>Deduplicate identical files via hard-link</span>
-            </label>
-          )}
-        </div>
+              <ProgressBar
+                value={pct}
+                tone={store.mode === "SpaceSaver" ? "safe" : "accent"}
+                label={
+                  store.progress
+                    ? `${store.progress.done.toLocaleString()} / ${store.progress.total.toLocaleString()} (${pct}%)`
+                    : "Idle"
+                }
+                readout={store.progress?.current_file || store.statusMessage}
+              />
+            </Card>
 
-        {store.mode !== "Safe" && (
-          <div className="destructive-summary">
-            <p className="destructive-summary__sentence">{destructiveSentence}</p>
-            <ul className="destructive-summary__list">
-              <li>
-                <span className="destructive-summary__key">Files</span>
-                <Mono>
-                  {dryRun
-                    ? String(dryRun.file_count)
-                    : store.overview
-                      ? String(entries.length)
-                      : "Run Inspect first"}
-                </Mono>
-              </li>
-              <li>
-                <span className="destructive-summary__key">Size</span>
-                <Mono>
-                  {dryRun
-                    ? `${formatBytes(dryRun.archive_bytes)} archive / ${formatBytes(dryRun.total_uncompressed)} uncompressed`
-                    : "Run Inspect first"}
-                </Mono>
-              </li>
-              <li>
-                <span className="destructive-summary__key">Peak space</span>
-                <Mono>
-                  {dryRun
-                    ? store.mode === "SpaceSaver"
-                      ? `${formatBytes(dryRun.peak_bytes_space_saver)} (vs ${formatBytes(dryRun.peak_bytes_normal)} normal)`
-                      : formatBytes(dryRun.peak_bytes_normal)
-                    : "Run Inspect first"}
-                </Mono>
-              </li>
-            </ul>
-          </div>
-        )}
-
-        <div className="actions-row">
-          {store.mode === "Safe" ? (
-            <Button
-              variant="primary"
-              onClick={() => void executeJob()}
-              disabled={store.isRunning}
-              icon={<Play size={16} strokeWidth={1.5} />}
+            <Card
+              title={`Entries (${entries.length.toLocaleString()})`}
+              compact
+              headerRight={
+                <Mono muted>{`${store.selectedIndices.size.toLocaleString()} selected`}</Mono>
+              }
             >
-              {store.direction === "extract" ? "Extract" : "Compress"}
-            </Button>
-          ) : (
-            <HoldToConfirmButton
-              label={`Hold to ${store.direction === "extract" ? "Extract" : "Compress"} (${
-                store.mode === "SpaceSaver" ? "Space-saver" : "Move-on-finish"
-              })`}
-              disabled={store.isRunning}
-              onConfirm={() => void executeJob()}
-            />
-          )}
-          {store.isRunning && (
+              <div
+                ref={listParentRef}
+                className="virtual-list virtual-list--phone"
+                data-testid="virtual-file-list"
+              >
+                <div
+                  style={{
+                    height: `${rowVirtualizer.getTotalSize()}px`,
+                    width: "100%",
+                    position: "relative",
+                  }}
+                >
+                  {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+                    const entry = entries[virtualRow.index];
+                    const rowState = store.fileStatuses[entry.index] ?? {
+                      status: "waiting" as const,
+                    };
+                    return (
+                      <div
+                        key={entry.index}
+                        className="virtual-row"
+                        style={{
+                          position: "absolute",
+                          top: 0,
+                          left: 0,
+                          width: "100%",
+                          height: `${virtualRow.size}px`,
+                          transform: `translateY(${virtualRow.start}px)`,
+                        }}
+                      >
+                        <div className="entry-label">
+                          <FileStatusGlyph status={rowState.status} />
+                          <Mono truncate className="entry-name">
+                            {entry.name}
+                          </Mono>
+                        </div>
+                        {rowState.status === "failed" && rowState.reason ? (
+                          <span
+                            className="entry-reason fold-mono fold-mono--truncate"
+                            title={rowState.reason}
+                          >
+                            {rowState.reason}
+                          </span>
+                        ) : (
+                          <Mono muted className="entry-stage">
+                            {rowState.status}
+                          </Mono>
+                        )}
+                        <Mono muted className="entry-size">
+                          {formatBytes(entry.uncompressed_size)}
+                        </Mono>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </Card>
+          </>
+        )}
+
+        {store.screen === "resume" && store.startupRecovery && (
+          <ResumeCard
+            recovery={store.startupRecovery}
+            disabled={store.isRunning}
+            hideActions
+            onResume={() => void handleResume()}
+            onStopAndKeep={() => void handleStopAndKeep()}
+          />
+        )}
+
+        {store.screen === "done" && store.lastSummary && (
+          <Card
+            tone={store.lastSummary.cancelled ? "caution" : "safe"}
+            title={
+              store.lastSummary.cancelled
+                ? "Job stopped cleanly"
+                : store.lastSummary.direction === "extract"
+                  ? "Extraction complete"
+                  : "Compression complete"
+            }
+          >
+            <p className="body-sm">
+              {store.lastSummary.cancelled
+                ? `${store.lastSummary.count.toLocaleString()} verified file(s) kept. Unfinished entries remain intact.`
+                : `${store.lastSummary.count.toLocaleString()} of ${store.lastSummary.total.toLocaleString()} file(s) verified with CRC32 and SHA-256.`}
+            </p>
+            <div className="dry-run-grid">
+              <div className="dry-run-cell">
+                <span className="field__label">Files</span>
+                <Mono>{`${store.lastSummary.count.toLocaleString()} / ${store.lastSummary.total.toLocaleString()}`}</Mono>
+              </div>
+              <div className="dry-run-cell">
+                <span className="field__label">Space freed</span>
+                <Mono>{formatBytes(store.lastSummary.bytesFreed)}</Mono>
+              </div>
+              <div className="dry-run-cell">
+                <span className="field__label">Bytes verified</span>
+                <Mono>{formatBytes(store.lastSummary.bytesProcessed)}</Mono>
+              </div>
+              {store.lastSummary.duplicatesLinked > 0 && (
+                <div className="dry-run-cell">
+                  <span className="field__label">Deduplicated</span>
+                  <Mono>{`${store.lastSummary.duplicatesLinked.toLocaleString()} hard-linked`}</Mono>
+                </div>
+              )}
+            </div>
+            <div className="field">
+              <span className="field__label">Target</span>
+              <Mono block>{store.lastSummary.targetPath || store.lastSummary.archiveName}</Mono>
+            </div>
+          </Card>
+        )}
+
+        {store.screen === "settings" && (
+          <>
+            <Card title="Appearance" compact>
+              <div className="field">
+                <span className="field__label">Theme</span>
+                <div className="fold-settings-group" role="radiogroup" aria-label="Theme">
+                  {(["system", "dark", "light"] as ThemePreference[]).map((pref) => (
+                    <Button
+                      key={pref}
+                      variant={store.themePreference === pref ? "primary" : "default"}
+                      onClick={() => store.setThemePreference(pref)}
+                    >
+                      {pref === "system" ? "System" : pref === "dark" ? "Dark" : "Light"}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            </Card>
+
+            <Card title="Defaults" compact>
+              <div className="field">
+                <span className="field__label">Default safety mode</span>
+                <ModeSegmentedControl
+                  value={store.defaultMode}
+                  onChange={(m: OperationMode) => store.setDefaultMode(m)}
+                  direction={store.direction}
+                />
+              </div>
+              <div className="settings-list">
+                <label className="checkbox">
+                  <input
+                    type="checkbox"
+                    checked={store.enableDedup}
+                    onChange={(e) => store.setEnableDedup(e.target.checked)}
+                  />
+                  <span>Deduplicate identical files on extraction</span>
+                </label>
+                <label className="checkbox">
+                  <input
+                    type="checkbox"
+                    checked={store.useRecycleBin}
+                    onChange={(e) => store.setUseRecycleBin(e.target.checked)}
+                  />
+                  <span>Move originals to Recycle Bin when deleting sources</span>
+                </label>
+              </div>
+            </Card>
+
+            <Card title="Android Storage & Permissions" compact>
+              <p className="body-sm">
+                Fold uses Storage Access Framework document permissions and app-private journals. It never requests broad storage access.
+              </p>
+              <Mono muted>
+                Active writes hold a partial wake lock only while writing and release it on pause or finish.
+              </Mono>
+            </Card>
+          </>
+        )}
+        {!hasBottomBar && (
+          <footer className="app-footer">
+            <Mono muted truncate>
+              {store.statusMessage}
+            </Mono>
+            <JournalIndicator lastRecord={store.journalSeq} pulseKey={store.journalPulseKey} />
+          </footer>
+        )}
+      </main>
+
+      {hasBottomBar && (
+        <div className="bottom-action-bar" role="region" aria-label="Primary actions">
+          {store.screen === "preflight" &&
+            (store.mode === "Safe" ? (
+              <Button
+                variant="primary"
+                className="bottom-action-bar__primary"
+                onClick={() => void executeJob()}
+                disabled={store.isRunning}
+                icon={<Play size={16} strokeWidth={1.5} />}
+              >
+                {store.direction === "extract" ? "Extract" : "Compress"}
+              </Button>
+            ) : (
+              <HoldToConfirmButton
+                className="bottom-action-bar__primary"
+                label={`Hold to ${store.direction === "extract" ? "Extract" : "Compress"} (${
+                  store.mode === "SpaceSaver" ? "Space-saver" : "Move-on-finish"
+                })`}
+                disabled={store.isRunning}
+                onConfirm={() => void executeJob()}
+              />
+            ))}
+
+          {store.screen === "progress" && (
             <>
               <Button
-                onClick={() => void handlePause()}
+                className="bottom-action-bar__btn"
+                disabled={!store.isRunning}
                 icon={<Pause size={16} strokeWidth={1.5} />}
+                onClick={() => void handlePause()}
               >
                 Pause
               </Button>
               <Button
                 variant="destructive"
-                onClick={handleCancel}
+                className="bottom-action-bar__btn"
+                disabled={!store.isRunning}
                 icon={<X size={16} strokeWidth={1.5} />}
+                onClick={() => void handleCancel()}
               >
                 Cancel
               </Button>
             </>
           )}
-        </div>
-      </Card>
 
-      <Card
-        title="Disk & Progress"
-        compact
-        headerRight={
-          <Mono>
-            {`Freed ${formatBytes(store.progress?.bytes_freed ?? 0)}`}
-          </Mono>
-        }
-      >
-        <SpaceBar
-          progress={store.progress}
-          totalJobBytes={store.overview?.dry_run?.archive_bytes ?? 0}
-          direction={store.direction}
-        />
-        <ProgressBar
-          value={pct}
-          tone={store.mode === "SpaceSaver" ? "safe" : "accent"}
-          label={
-            store.progress
-              ? `${store.progress.done} / ${store.progress.total} files (${pct}%)`
-              : "Idle"
-          }
-          readout={
-            store.progress
-              ? `${formatBytes(store.progress.bytes_left)} remaining`
-              : store.statusMessage
-          }
-        />
-      </Card>
+          {store.screen === "resume" && store.startupRecovery && (
+            <>
+              <Button
+                variant="caution"
+                className="bottom-action-bar__primary"
+                disabled={store.isRunning}
+                icon={<RotateCcw size={16} strokeWidth={1.5} />}
+                onClick={() => void handleResume()}
+              >
+                Resume
+              </Button>
+              <Button
+                className="bottom-action-bar__btn"
+                disabled={store.isRunning}
+                onClick={() => void handleStopAndKeep()}
+              >
+                Keep done
+              </Button>
+            </>
+          )}
 
-      {entries.length > 0 && (
-        <Card
-          title={`Archive Entries (${entries.length})`}
-          compact
-          headerRight={<Mono muted>{`${store.selectedIndices.size} selected`}</Mono>}
-        >
-          <div ref={listParentRef} className="virtual-list">
-            <div
-              style={{
-                height: `${rowVirtualizer.getTotalSize()}px`,
-                width: "100%",
-                position: "relative",
-              }}
+          {store.screen === "done" && (
+            <Button
+              variant="primary"
+              className="bottom-action-bar__primary"
+              icon={<Check size={16} strokeWidth={1.5} />}
+              onClick={store.clearDropped}
             >
-              {rowVirtualizer.getVirtualItems().map((virtualRow) => {
-                const entry = entries[virtualRow.index];
-                const rowState = store.fileStatuses[entry.index] ?? { status: "waiting" as const };
-                return (
-                  <div
-                    key={entry.index}
-                    className="virtual-row"
-                    style={{
-                      position: "absolute",
-                      top: 0,
-                      left: 0,
-                      width: "100%",
-                      height: `${virtualRow.size}px`,
-                      transform: `translateY(${virtualRow.start}px)`,
-                    }}
-                  >
-                    <label className="entry-label">
-                      <FileStatusGlyph status={rowState.status} />
-                      <input
-                        type="checkbox"
-                        checked={store.selectedIndices.has(entry.index)}
-                        onChange={() => store.toggleEntry(entry.index)}
-                      />
-                      <Mono truncate className="entry-name">
-                        {entry.name}
-                      </Mono>
-                    </label>
-                    {rowState.status === "failed" && rowState.reason ? (
-                      <span
-                        className="entry-reason fold-mono fold-mono--truncate"
-                        title={rowState.reason}
-                      >
-                        {rowState.reason}
-                      </span>
-                    ) : (
-                      <Mono muted className="entry-stage">
-                        {rowState.status}
-                      </Mono>
-                    )}
-                    <Mono muted className="entry-size">
-                      {formatBytes(entry.uncompressed_size)}
-                    </Mono>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </Card>
+              Done
+            </Button>
+          )}
+        </div>
       )}
-        </>
-      )}
-
-      <footer className="app-footer">
-        <Mono muted>{store.statusMessage}</Mono>
-        <JournalIndicator lastRecord={store.journalSeq} pulseKey={store.journalPulseKey} />
-      </footer>
     </div>
   );
 }
