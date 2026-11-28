@@ -1,0 +1,467 @@
+use crc32fast::Hasher;
+use sha2::{Digest, Sha256};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use crate::error::StorageError;
+use crate::journal::{JournalRecord, SourceFileInfo};
+use crate::traits::{Journal, Output, SourceManager, Storage};
+
+pub struct FileStorage {
+    file: File,
+}
+
+impl FileStorage {
+    pub fn open(path: &Path) -> Result<Self, StorageError> {
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        Ok(Self { file })
+    }
+
+    pub fn create(path: &Path) -> Result<Self, StorageError> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)?;
+        Ok(Self { file })
+    }
+}
+
+impl Storage for FileStorage {
+    fn len(&self) -> Result<u64, StorageError> {
+        let meta = self.file.metadata()?;
+        Ok(meta.len())
+    }
+
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> Result<usize, StorageError> {
+        let mut file_clone = self.file.try_clone()?;
+        file_clone.seek(SeekFrom::Start(offset))?;
+        let mut total_read = 0;
+        while total_read < buf.len() {
+            let n = file_clone.read(&mut buf[total_read..])?;
+            if n == 0 {
+                break;
+            }
+            total_read += n;
+        }
+        Ok(total_read)
+    }
+
+    fn write_at(&mut self, buf: &[u8], offset: u64) -> Result<usize, StorageError> {
+        self.file.seek(SeekFrom::Start(offset))?;
+        self.file.write_all(buf)?;
+        Ok(buf.len())
+    }
+
+    fn truncate(&mut self, len: u64) -> Result<(), StorageError> {
+        self.file.set_len(len)?;
+        Ok(())
+    }
+
+    fn sync(&mut self) -> Result<(), StorageError> {
+        self.file.sync_all()?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "windows")]
+    fn punch_hole(&mut self, offset: u64, len: u64) -> Result<(), StorageError> {
+        use std::mem::size_of;
+        use std::os::windows::io::AsRawHandle;
+
+        #[repr(C)]
+        struct FileZeroDataInformation {
+            file_offset: i64,
+            beyond_final_zero: i64,
+        }
+
+        const FSCTL_SET_ZERO_DATA: u32 = 0x000980C8;
+
+        let handle = self.file.as_raw_handle();
+        let zero_info = FileZeroDataInformation {
+            file_offset: offset as i64,
+            beyond_final_zero: (offset + len) as i64,
+        };
+
+        unsafe {
+            extern "system" {
+                fn DeviceIoControl(
+                    hDevice: *mut std::ffi::c_void,
+                    dwIoControlCode: u32,
+                    lpInBuffer: *const std::ffi::c_void,
+                    nInBufferSize: u32,
+                    lpOutBuffer: *mut std::ffi::c_void,
+                    nOutBufferSize: u32,
+                    lpBytesReturned: *mut u32,
+                    lpOverlapped: *mut std::ffi::c_void,
+                ) -> i32;
+            }
+
+            let mut bytes_returned: u32 = 0;
+            let success = DeviceIoControl(
+                handle as *mut _,
+                FSCTL_SET_ZERO_DATA,
+                &zero_info as *const _ as *const _,
+                size_of::<FileZeroDataInformation>() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut bytes_returned,
+                std::ptr::null_mut(),
+            );
+            if success == 0 {
+                return Err(StorageError::Unsupported(format!(
+                    "FSCTL_SET_ZERO_DATA failed (Windows err: {})",
+                    std::io::Error::last_os_error()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn punch_hole(&mut self, offset: u64, len: u64) -> Result<(), StorageError> {
+        use std::os::unix::io::AsRawFd;
+        let fd = self.file.as_raw_fd();
+        // FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE = 0x02 | 0x01 = 0x03
+        let res = unsafe { libc::fallocate(fd, 3, offset as libc::off_t, len as libc::off_t) };
+        if res != 0 {
+            return Err(StorageError::Unsupported(format!(
+                "fallocate punch hole failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        Ok(())
+    }
+}
+
+pub struct DirOutput {
+    base_dir: PathBuf,
+}
+
+impl DirOutput {
+    pub fn new(base_dir: PathBuf) -> Self {
+        Self { base_dir }
+    }
+
+    pub fn sanitize_rel_path(rel_path: &Path) -> Result<PathBuf, StorageError> {
+        let mut clean = PathBuf::new();
+        for component in rel_path.components() {
+            match component {
+                std::path::Component::Normal(part) => {
+                    let part_str = part.to_string_lossy();
+                    // Check illegal characters on Windows
+                    if part_str.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*']) {
+                        return Err(StorageError::IllegalChars(part_str.to_string()));
+                    }
+                    // Check reserved names (CON, PRN, AUX, NUL, COM1-9, LPT1-9)
+                    let base_upper = part_str
+                        .split('.')
+                        .next()
+                        .unwrap_or("")
+                        .to_ascii_uppercase();
+                    let is_reserved = matches!(
+                        base_upper.as_str(),
+                        "CON"
+                            | "PRN"
+                            | "AUX"
+                            | "NUL"
+                            | "COM1"
+                            | "COM2"
+                            | "COM3"
+                            | "COM4"
+                            | "COM5"
+                            | "COM6"
+                            | "COM7"
+                            | "COM8"
+                            | "COM9"
+                            | "LPT1"
+                            | "LPT2"
+                            | "LPT3"
+                            | "LPT4"
+                            | "LPT5"
+                            | "LPT6"
+                            | "LPT7"
+                            | "LPT8"
+                            | "LPT9"
+                    );
+                    if is_reserved {
+                        return Err(StorageError::ReservedName(part_str.to_string()));
+                    }
+                    clean.push(part);
+                }
+                std::path::Component::ParentDir => {
+                    return Err(StorageError::ZipSlip(format!(
+                        "Parent dir traversal detected: {:?}",
+                        rel_path
+                    )));
+                }
+                std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                    return Err(StorageError::ZipSlip(format!(
+                        "Absolute path detected: {:?}",
+                        rel_path
+                    )));
+                }
+                std::path::Component::CurDir => {}
+            }
+        }
+        Ok(clean)
+    }
+}
+
+impl Output for DirOutput {
+    fn write_file_atomic(
+        &mut self,
+        rel_path: &Path,
+        data: &[u8],
+        expected_crc: u32,
+        expected_sha256: Option<&[u8; 32]>,
+    ) -> Result<(), StorageError> {
+        // Step 1: verify CRC32
+        let mut hasher = Hasher::new();
+        hasher.update(data);
+        let actual_crc = hasher.finalize();
+        if actual_crc != expected_crc {
+            return Err(StorageError::CrcMismatch {
+                expected_crc,
+                actual_crc,
+            });
+        }
+
+        // Step 2: verify SHA-256
+        if let Some(expected_hash) = expected_sha256 {
+            let mut sha = Sha256::new();
+            sha.update(data);
+            let actual_hash: [u8; 32] = sha.finalize().into();
+            if &actual_hash != expected_hash {
+                return Err(StorageError::Sha256Mismatch {
+                    path: rel_path.to_path_buf(),
+                });
+            }
+        }
+
+        let clean_path = Self::sanitize_rel_path(rel_path)?;
+        let full_target = self.base_dir.join(&clean_path);
+        if let Some(parent) = full_target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        let part_target = self
+            .base_dir
+            .join(format!("{}.part", clean_path.to_string_lossy()));
+
+        // Step 3: write to .part file
+        {
+            let mut f = File::create(&part_target)?;
+            f.write_all(data)?;
+            // Step 4: fsync .part
+            f.sync_all()?;
+        }
+
+        // Step 5: atomic rename
+        fs::rename(&part_target, &full_target)?;
+
+        // Fsync parent dir if on Unix
+        #[cfg(unix)]
+        if let Some(parent) = full_target.parent() {
+            if let Ok(dir_file) = File::open(parent) {
+                let _ = dir_file.sync_all();
+            }
+        }
+
+        Ok(())
+    }
+
+    fn file_exists(&self, rel_path: &Path) -> bool {
+        let clean = match Self::sanitize_rel_path(rel_path) {
+            Ok(p) => p,
+            Err(_) => return false,
+        };
+        self.base_dir.join(clean).is_file()
+    }
+
+    fn delete_file(&mut self, rel_path: &Path) -> Result<(), StorageError> {
+        let clean = Self::sanitize_rel_path(rel_path)?;
+        let target = self.base_dir.join(clean);
+        if target.exists() {
+            fs::remove_file(target)?;
+        }
+        Ok(())
+    }
+
+    fn hard_link(&mut self, src: &Path, dst: &Path) -> Result<(), StorageError> {
+        let clean_src = Self::sanitize_rel_path(src)?;
+        let clean_dst = Self::sanitize_rel_path(dst)?;
+        let src_target = self.base_dir.join(clean_src);
+        let dst_target = self.base_dir.join(clean_dst);
+        if let Some(parent) = dst_target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        // Try hardlink, fallback to copy if unsupported
+        if fs::hard_link(&src_target, &dst_target).is_err() {
+            fs::copy(&src_target, &dst_target)?;
+        }
+        Ok(())
+    }
+
+    fn read_file(&self, rel_path: &Path) -> Result<Vec<u8>, StorageError> {
+        let clean = Self::sanitize_rel_path(rel_path)?;
+        let target = self.base_dir.join(clean);
+        let data = fs::read(target)?;
+        Ok(data)
+    }
+
+    fn list_files(&self) -> Vec<String> {
+        let mut list = Vec::new();
+        if let Ok(entries) = fs::read_dir(&self.base_dir) {
+            for entry in entries.flatten() {
+                if let Ok(name) = entry.file_name().into_string() {
+                    list.push(name);
+                }
+            }
+        }
+        list
+    }
+}
+
+pub struct FileJournal {
+    file_path: PathBuf,
+    file: File,
+}
+
+impl FileJournal {
+    pub fn open_or_create(path: &Path) -> Result<Self, StorageError> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .create(true)
+            .append(true)
+            .open(path)?;
+        Ok(Self {
+            file_path: path.to_path_buf(),
+            file,
+        })
+    }
+}
+
+impl Journal for FileJournal {
+    fn append(&mut self, record: &JournalRecord) -> Result<(), StorageError> {
+        let json_line = serde_json::to_string(record)?;
+        writeln!(self.file, "{}", json_line)?;
+        // Fsync after each record
+        self.file.sync_all()?;
+        Ok(())
+    }
+
+    fn read_records(&self) -> Result<Vec<JournalRecord>, StorageError> {
+        let file = File::open(&self.file_path)?;
+        let reader = BufReader::new(file);
+        let mut records = Vec::new();
+        for line_res in reader.lines() {
+            let line = line_res?;
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let record: JournalRecord = serde_json::from_str(trimmed)
+                .map_err(|e| StorageError::CorruptJournal(format!("Line parse error: {}", e)))?;
+            records.push(record);
+        }
+        Ok(records)
+    }
+
+    fn clear(&mut self) -> Result<(), StorageError> {
+        self.file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .truncate(true)
+            .open(&self.file_path)?;
+        self.file.sync_all()?;
+        Ok(())
+    }
+}
+
+pub struct FileSourceManager {
+    base_dir: PathBuf,
+}
+
+impl FileSourceManager {
+    pub fn new(base_dir: PathBuf) -> Self {
+        Self { base_dir }
+    }
+}
+
+impl SourceManager for FileSourceManager {
+    fn list_sources(&self) -> Result<Vec<SourceFileInfo>, StorageError> {
+        let mut results = Vec::new();
+        fn recurse(dir: &Path, base: &Path, list: &mut Vec<SourceFileInfo>) -> std::io::Result<()> {
+            if dir.is_dir() {
+                for entry in fs::read_dir(dir)? {
+                    let entry = entry?;
+                    let path = entry.path();
+                    if path.is_dir() {
+                        recurse(&path, base, list)?;
+                    } else if path.is_file() {
+                        let rel = path.strip_prefix(base).unwrap().to_path_buf();
+                        let content = fs::read(&path)?;
+                        let mut crc_hasher = Hasher::new();
+                        crc_hasher.update(&content);
+                        let crc = crc_hasher.finalize();
+
+                        let mut sha = Sha256::new();
+                        sha.update(&content);
+                        let hash: [u8; 32] = sha.finalize().into();
+
+                        list.push(SourceFileInfo {
+                            rel_path: rel.to_string_lossy().replace('\\', "/"),
+                            size: content.len() as u64,
+                            crc32: crc,
+                            sha256: hash,
+                        });
+                    }
+                }
+            }
+            Ok(())
+        }
+        recurse(&self.base_dir, &self.base_dir, &mut results)?;
+        Ok(results)
+    }
+
+    fn read_source(&self, rel_path: &Path) -> Result<Vec<u8>, StorageError> {
+        let full = self.base_dir.join(rel_path);
+        let data = fs::read(full)?;
+        Ok(data)
+    }
+
+    fn delete_source(&mut self, rel_path: &Path) -> Result<(), StorageError> {
+        let full = self.base_dir.join(rel_path);
+        if full.is_file() {
+            fs::remove_file(&full)?;
+            #[cfg(unix)]
+            if let Some(parent) = full.parent() {
+                if let Ok(dir_file) = File::open(parent) {
+                    let _ = dir_file.sync_all();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn recycle_source(&mut self, rel_path: &Path) -> Result<(), StorageError> {
+        // Recycle bin implementation: move to a .fold_recycle folder
+        let full = self.base_dir.join(rel_path);
+        let recycle_dir = self.base_dir.join(".fold_recycle");
+        fs::create_dir_all(&recycle_dir)?;
+        let target = recycle_dir.join(rel_path.file_name().unwrap());
+        if full.is_file() {
+            fs::rename(full, target)?;
+        }
+        Ok(())
+    }
+
+    fn source_exists(&self, rel_path: &Path) -> bool {
+        self.base_dir.join(rel_path).is_file()
+    }
+}

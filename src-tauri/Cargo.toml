@@ -1,0 +1,20 @@
+[package]
+name = "fold-tauri"
+version = "0.1.0"
+description = "Fold - Pack and unpack archives without doubling disk usage"
+edition = "2021"
+
+[lib]
+name = "fold_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+storage = { path = "../crates/storage" }
+engine = { path = "../crates/engine" }
+worker = { path = "../crates/worker" }

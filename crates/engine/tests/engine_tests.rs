@@ -1,0 +1,704 @@
+use engine::{
+    advise_operation_mode, build_central_directory_and_eocd, build_local_header_and_payload,
+    check_zip_bomb, compress_tar_gz, compress_zip, compute_crc32, compute_sha256, detect_format,
+    dry_run_extract, encode_deflate, extract_tar_gz, extract_zip, inspect_recovery_state,
+    parse_central_directory, resume_compress_zip, resume_extract_zip, run_batch_queue,
+    salvage_local_headers, validate_entry_path, verify_only_extract, ArchiveFormat, BatchJob,
+    DeletePolicy, EngineError, JobKind, OperationMode, RecoveryState, SafetyPolicy,
+};
+use proptest::prelude::*;
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use storage::{
+    DirOutput, FakeWorld, FileJournal, FileSourceManager, FileStorage, Output, SourceManager,
+    Storage, StorageError,
+};
+
+fn make_test_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+    let mut archive = Vec::new();
+    let mut build_infos = Vec::new();
+
+    for &(name, data, deflate) in entries {
+        let crc = compute_crc32(data);
+        let (method, payload) = if deflate {
+            (8u16, encode_deflate(data, 6).unwrap())
+        } else {
+            (0u16, data.to_vec())
+        };
+        let off = archive.len() as u64;
+        let blob = build_local_header_and_payload(name, method, crc, &payload, data.len() as u64);
+        archive.extend_from_slice(&blob);
+
+        build_infos.push(engine::zip::ZipEntryBuildInfo {
+            name: name.to_string(),
+            compression_method: method,
+            crc32: crc,
+            compressed_size: payload.len() as u64,
+            uncompressed_size: data.len() as u64,
+            local_header_offset: off,
+        });
+    }
+
+    let cd_offset = archive.len() as u64;
+    let cd = build_central_directory_and_eocd(&build_infos, cd_offset);
+    archive.extend_from_slice(&cd);
+    archive
+}
+
+#[test]
+fn known_answer_tests_crc32_and_sha256() {
+    // Requirement 6: Known-answer tests for CRC32 (123456789 -> CBF43926) and SHA-256 (abc)
+    assert_eq!(compute_crc32(b"123456789"), 0xCBF4_3926);
+
+    let sha_abc = compute_sha256(b"abc");
+    let hex: String = sha_abc.iter().map(|b| format!("{:02x}", b)).collect();
+    assert_eq!(
+        hex,
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
+#[test]
+fn test_hostile_paths_zip_slip_and_windows_reserved() {
+    assert!(validate_entry_path("../secret.txt").is_err());
+    assert!(validate_entry_path("a/../../etc/passwd").is_err());
+    assert!(validate_entry_path("/etc/passwd").is_err());
+    assert!(validate_entry_path("\\Windows\\System32\\cmd.exe").is_err());
+    assert!(validate_entry_path("C:\\evil.exe").is_err());
+    assert!(validate_entry_path("CON").is_err());
+    assert!(validate_entry_path("dir/nul.txt").is_err());
+    assert!(validate_entry_path("com1.log").is_err());
+    assert!(validate_entry_path("file?.txt").is_err());
+    assert!(validate_entry_path("trailing.").is_err());
+    assert!(validate_entry_path("trailing ").is_err());
+    assert!(validate_entry_path("safe/nested/hello-world.txt").is_ok());
+    assert!(validate_entry_path("utf8_日本語.txt").is_ok());
+}
+
+#[test]
+fn test_zip_bomb_limits() {
+    let policy = SafetyPolicy {
+        max_file_count: 5,
+        max_total_size: 10 * 1024 * 1024,
+        max_compression_ratio: 50.0,
+        allow_symlinks_outside: false,
+    };
+    assert!(check_zip_bomb(&policy, 6, 100, 10, 100).is_err());
+    assert!(check_zip_bomb(&policy, 1, 20 * 1024 * 1024, 1000, 1000).is_err());
+    assert!(check_zip_bomb(&policy, 1, 2 * 1024 * 1024, 1024, 2 * 1024 * 1024).is_err());
+    assert!(check_zip_bomb(&policy, 2, 1024, 512, 1024).is_ok());
+}
+
+#[test]
+fn test_magic_bytes_format_detection() {
+    let w_zip = FakeWorld::new(b"PK\x03\x04rest".to_vec(), None);
+    assert_eq!(detect_format(&w_zip.storage).unwrap(), ArchiveFormat::Zip);
+
+    let w_7z = FakeWorld::new(vec![0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0x00], None);
+    assert_eq!(detect_format(&w_7z.storage).unwrap(), ArchiveFormat::SevenZ);
+
+    let w_rar = FakeWorld::new(b"Rar!\x1A\x07\x01\x00".to_vec(), None);
+    assert_eq!(detect_format(&w_rar.storage).unwrap(), ArchiveFormat::Rar);
+
+    let w_pak = FakeWorld::new(b"PACK\x00\x00\x00\x00".to_vec(), None);
+    assert_eq!(
+        detect_format(&w_pak.storage).unwrap(),
+        ArchiveFormat::GamePak
+    );
+
+    let w_arc = FakeWorld::new(vec![0x1A, 0x08, 0x00, 0x00], None);
+    assert_eq!(detect_format(&w_arc.storage).unwrap(), ArchiveFormat::Arc);
+
+    let w_unknown = FakeWorld::new(b"RANDOM_GARBAGE".to_vec(), None);
+    assert_eq!(
+        detect_format(&w_unknown.storage).unwrap(),
+        ArchiveFormat::Unknown
+    );
+}
+
+#[test]
+fn test_reverse_extract_stored_and_deflate_space_saver() {
+    let f1 = b"First file content repeated repeated repeated!".to_vec();
+    let f2 = b"Second file content with some binary bytes \x00\x01\x02\xff".to_vec();
+    let f3 = b"Third file UTF-8 content: \xF0\x9F\xA6\x80".to_vec();
+
+    let zip_bytes = make_test_zip(&[
+        ("dir/first.txt", &f1, true),
+        ("second.bin", &f2, false),
+        ("日本語.txt", &f3, true),
+    ]);
+
+    let mut world = FakeWorld::new(zip_bytes.clone(), None);
+    let summary = extract_zip(
+        &mut world.storage,
+        &mut world.output,
+        &mut world.journal,
+        OperationMode::SpaceSaver,
+        &SafetyPolicy::default(),
+        None,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(summary.extracted_count, 3);
+    assert!(!summary.cancelled);
+    assert_eq!(world.storage.len().unwrap(), 0);
+    assert_eq!(
+        world.output.read_file(Path::new("dir/first.txt")).unwrap(),
+        f1
+    );
+    assert_eq!(world.output.read_file(Path::new("second.bin")).unwrap(), f2);
+    assert_eq!(world.output.read_file(Path::new("日本語.txt")).unwrap(), f3);
+    assert_eq!(
+        inspect_recovery_state(&world.journal).unwrap(),
+        RecoveryState::Finished
+    );
+}
+
+#[test]
+fn test_bad_crc_never_truncates_archive() {
+    let mut zip_bytes = make_test_zip(&[("file.txt", b"hello world", false)]);
+    let pos = zip_bytes
+        .windows(11)
+        .position(|w| w == b"hello world")
+        .unwrap();
+    zip_bytes[pos] = b'X';
+    let original_len = zip_bytes.len() as u64;
+
+    let mut world = FakeWorld::new(zip_bytes, None);
+    let res = extract_zip(
+        &mut world.storage,
+        &mut world.output,
+        &mut world.journal,
+        OperationMode::SpaceSaver,
+        &SafetyPolicy::default(),
+        None,
+        false,
+        None,
+        None,
+    );
+
+    assert!(matches!(
+        res,
+        Err(EngineError::Storage(StorageError::CrcMismatch { .. }))
+    ));
+    assert_eq!(world.storage.len().unwrap(), original_len);
+    assert!(!world.output.file_exists(Path::new("file.txt")));
+}
+
+#[test]
+fn test_crash_injection_at_every_operation_extract() {
+    let f1 = b"Alpha data 11111111111111111111111".to_vec();
+    let f2 = b"Beta data 222222222222222222222222".to_vec();
+    let f3 = b"Gamma data 33333333333333333333333".to_vec();
+
+    let zip_bytes = make_test_zip(&[
+        ("a.txt", &f1, true),
+        ("b.txt", &f2, false),
+        ("c.txt", &f3, true),
+    ]);
+
+    let mut baseline = FakeWorld::new(zip_bytes.clone(), None);
+    extract_zip(
+        &mut baseline.storage,
+        &mut baseline.output,
+        &mut baseline.journal,
+        OperationMode::SpaceSaver,
+        &SafetyPolicy::default(),
+        None,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    let total_ops = baseline.controller.total_ops();
+    assert!(total_ops > 10);
+
+    for crash_at in 0..total_ops {
+        let mut world = FakeWorld::new(zip_bytes.clone(), Some(crash_at));
+        let res = extract_zip(
+            &mut world.storage,
+            &mut world.output,
+            &mut world.journal,
+            OperationMode::SpaceSaver,
+            &SafetyPolicy::default(),
+            None,
+            false,
+            None,
+            None,
+        );
+        assert!(res.is_err(), "Expected crash at op {}", crash_at);
+
+        let mut recovered = world.resume_after_crash(None);
+        match inspect_recovery_state(&recovered.journal).unwrap() {
+            RecoveryState::Fresh => {
+                assert_eq!(recovered.storage.len().unwrap(), zip_bytes.len() as u64);
+                extract_zip(
+                    &mut recovered.storage,
+                    &mut recovered.output,
+                    &mut recovered.journal,
+                    OperationMode::SpaceSaver,
+                    &SafetyPolicy::default(),
+                    None,
+                    false,
+                    None,
+                    None,
+                )
+                .unwrap();
+            }
+            RecoveryState::InProgress { .. } | RecoveryState::Finished => {
+                resume_extract_zip(
+                    &mut recovered.storage,
+                    &mut recovered.output,
+                    &mut recovered.journal,
+                    OperationMode::SpaceSaver,
+                    &SafetyPolicy::default(),
+                    false,
+                    None,
+                    None,
+                )
+                .unwrap();
+            }
+        }
+
+        assert_eq!(recovered.output.read_file(Path::new("a.txt")).unwrap(), f1);
+        assert_eq!(recovered.output.read_file(Path::new("b.txt")).unwrap(), f2);
+        assert_eq!(recovered.output.read_file(Path::new("c.txt")).unwrap(), f3);
+        assert_eq!(recovered.storage.len().unwrap(), 0);
+    }
+}
+
+#[test]
+fn test_crash_injection_at_every_operation_compress_and_roundtrip() {
+    let f1 = b"Source file one contents for compression testing!".to_vec();
+    let f2 = b"Source file two with randomish data 9876543210!".to_vec();
+    let f3 = b"Source file three: final file!".to_vec();
+
+    let mut baseline = FakeWorld::new(Vec::new(), None);
+    baseline.source_manager.add_source("one.txt", f1.clone());
+    baseline
+        .source_manager
+        .add_source("sub/two.txt", f2.clone());
+    baseline.source_manager.add_source("three.txt", f3.clone());
+
+    let summary = compress_zip(
+        &mut baseline.storage,
+        &mut baseline.source_manager,
+        &mut baseline.journal,
+        OperationMode::SpaceSaver,
+        DeletePolicy::PermanentDelete,
+        6,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(summary.packed_count, 3);
+    let total_ops = baseline.controller.total_ops();
+
+    for crash_at in 0..total_ops {
+        let mut world = FakeWorld::new(Vec::new(), Some(crash_at));
+        world.source_manager.add_source("one.txt", f1.clone());
+        world.source_manager.add_source("sub/two.txt", f2.clone());
+        world.source_manager.add_source("three.txt", f3.clone());
+
+        let res = compress_zip(
+            &mut world.storage,
+            &mut world.source_manager,
+            &mut world.journal,
+            OperationMode::SpaceSaver,
+            DeletePolicy::PermanentDelete,
+            6,
+            None,
+            None,
+        );
+        assert!(res.is_err(), "Expected crash at compress op {}", crash_at);
+
+        let mut recovered = world.resume_after_crash(None);
+        match inspect_recovery_state(&recovered.journal).unwrap() {
+            RecoveryState::Fresh => {
+                assert!(recovered.source_manager.source_exists(Path::new("one.txt")));
+                compress_zip(
+                    &mut recovered.storage,
+                    &mut recovered.source_manager,
+                    &mut recovered.journal,
+                    OperationMode::SpaceSaver,
+                    DeletePolicy::PermanentDelete,
+                    6,
+                    None,
+                    None,
+                )
+                .unwrap();
+            }
+            RecoveryState::InProgress { .. } | RecoveryState::Finished => {
+                resume_compress_zip(
+                    &mut recovered.storage,
+                    &mut recovered.source_manager,
+                    &mut recovered.journal,
+                    OperationMode::SpaceSaver,
+                    DeletePolicy::PermanentDelete,
+                    6,
+                    None,
+                    None,
+                )
+                .unwrap();
+            }
+        }
+
+        assert!(!recovered.source_manager.source_exists(Path::new("one.txt")));
+        assert!(!recovered
+            .source_manager
+            .source_exists(Path::new("sub/two.txt")));
+        assert!(!recovered
+            .source_manager
+            .source_exists(Path::new("three.txt")));
+
+        let final_zip = recovered.storage.get_data();
+        let mut verify_world = FakeWorld::new(final_zip, None);
+        extract_zip(
+            &mut verify_world.storage,
+            &mut verify_world.output,
+            &mut verify_world.journal,
+            OperationMode::Safe,
+            &SafetyPolicy::default(),
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            verify_world.output.read_file(Path::new("one.txt")).unwrap(),
+            f1
+        );
+        assert_eq!(
+            verify_world
+                .output
+                .read_file(Path::new("sub/two.txt"))
+                .unwrap(),
+            f2
+        );
+        assert_eq!(
+            verify_world
+                .output
+                .read_file(Path::new("three.txt"))
+                .unwrap(),
+            f3
+        );
+    }
+}
+
+#[test]
+fn test_cancel_space_saver_rewrites_valid_archive() {
+    let f1 = b"First entry stays in archive".to_vec();
+    let f2 = b"Second entry gets extracted before cancel".to_vec();
+    let zip_bytes = make_test_zip(&[("first.txt", &f1, false), ("second.txt", &f2, false)]);
+
+    let mut world = FakeWorld::new(zip_bytes, None);
+    let cancel = AtomicBool::new(false);
+    let mut progress_calls = 0;
+
+    let mut on_progress = |_ev: engine::ProgressEvent| {
+        progress_calls += 1;
+        cancel.store(true, Ordering::Relaxed);
+    };
+
+    let summary = extract_zip(
+        &mut world.storage,
+        &mut world.output,
+        &mut world.journal,
+        OperationMode::SpaceSaver,
+        &SafetyPolicy::default(),
+        None,
+        false,
+        Some(&cancel),
+        Some(&mut on_progress),
+    )
+    .unwrap();
+
+    assert!(summary.cancelled);
+    assert_eq!(progress_calls, 1);
+    assert!(world.output.file_exists(Path::new("second.txt")));
+    assert!(!world.output.file_exists(Path::new("first.txt")));
+
+    let remaining_entries = parse_central_directory(&world.storage).unwrap();
+    assert_eq!(remaining_entries.len(), 1);
+    assert_eq!(remaining_entries[0].name, "first.txt");
+}
+
+#[test]
+fn test_selective_extraction_dedup_dry_run_verify_and_salvage() {
+    let dup_data = b"Duplicate payload shared across two entries!".to_vec();
+    let other_data = b"Unique entry".to_vec();
+    let mut zip_bytes = make_test_zip(&[
+        ("keep_in_zip.txt", &other_data, false),
+        ("dup1.txt", &dup_data, false),
+        ("dup2.txt", &dup_data, false),
+    ]);
+
+    let world_check = FakeWorld::new(zip_bytes.clone(), None);
+    assert_eq!(
+        detect_format(&world_check.storage).unwrap(),
+        ArchiveFormat::Zip
+    );
+    let report = dry_run_extract(&world_check.storage, &SafetyPolicy::default()).unwrap();
+    assert_eq!(report.file_count, 3);
+    assert_eq!(
+        verify_only_extract(&world_check.storage, &SafetyPolicy::default()).unwrap(),
+        3
+    );
+
+    let mut world = FakeWorld::new(zip_bytes.clone(), None);
+    let mut sel = HashSet::new();
+    sel.insert(1);
+    sel.insert(2);
+
+    let summary = extract_zip(
+        &mut world.storage,
+        &mut world.output,
+        &mut world.journal,
+        OperationMode::SpaceSaver,
+        &SafetyPolicy::default(),
+        Some(&sel),
+        true,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(summary.extracted_count, 2);
+    assert_eq!(summary.duplicates_linked, 1);
+    assert_eq!(
+        world.output.read_file(Path::new("dup1.txt")).unwrap(),
+        dup_data
+    );
+    assert_eq!(
+        world.output.read_file(Path::new("dup2.txt")).unwrap(),
+        dup_data
+    );
+    assert!(!world.output.file_exists(Path::new("keep_in_zip.txt")));
+
+    let rem = parse_central_directory(&world.storage).unwrap();
+    assert_eq!(rem.len(), 1);
+    assert_eq!(rem[0].name, "keep_in_zip.txt");
+
+    zip_bytes.truncate(zip_bytes.len() - 30);
+    let damaged = FakeWorld::new(zip_bytes, None);
+    assert!(parse_central_directory(&damaged.storage).is_err());
+    let salvaged = salvage_local_headers(&damaged.storage).unwrap();
+    assert_eq!(salvaged.len(), 3);
+}
+
+#[test]
+fn test_tar_gz_roundtrip_and_space_saver_hole_punch() {
+    let mut world = FakeWorld::new(Vec::new(), None);
+    let payload_a = b"Hello tar.gz world!".to_vec();
+    let payload_b = b"Second tar entry content".to_vec();
+    world.source_manager.add_source("a.txt", payload_a.clone());
+    world
+        .source_manager
+        .add_source("sub/b.txt", payload_b.clone());
+
+    let comp = compress_tar_gz(
+        &mut world.storage,
+        &mut world.source_manager,
+        &mut world.journal,
+        OperationMode::SpaceSaver,
+        DeletePolicy::PermanentDelete,
+        6,
+    )
+    .unwrap();
+    assert_eq!(comp.packed_count, 2);
+    assert!(!world.source_manager.source_exists(Path::new("a.txt")));
+    assert!(!world.source_manager.source_exists(Path::new("sub/b.txt")));
+
+    let tgz_bytes = world.storage.get_data();
+    let mut ext_world = FakeWorld::new(tgz_bytes, None);
+    assert_eq!(
+        detect_format(&ext_world.storage).unwrap(),
+        ArchiveFormat::TarGz
+    );
+    let (ext_sum, fallback) = extract_tar_gz(
+        &mut ext_world.storage,
+        &mut ext_world.output,
+        OperationMode::SpaceSaver,
+        &SafetyPolicy::default(),
+    )
+    .unwrap();
+    assert!(!fallback);
+    assert_eq!(ext_sum.extracted_count, 2);
+    assert_eq!(
+        ext_world.output.read_file(Path::new("a.txt")).unwrap(),
+        payload_a
+    );
+    assert_eq!(
+        ext_world.output.read_file(Path::new("sub/b.txt")).unwrap(),
+        payload_b
+    );
+}
+
+#[test]
+fn test_batch_queue_and_low_storage_advisor() {
+    let jobs = vec![
+        BatchJob {
+            id: "job1".into(),
+            kind: JobKind::Extract {
+                archive_path: "a.zip".into(),
+                dest_dir: "out1".into(),
+            },
+            mode: OperationMode::Safe,
+        },
+        BatchJob {
+            id: "job2_fail".into(),
+            kind: JobKind::Extract {
+                archive_path: "bad.zip".into(),
+                dest_dir: "out2".into(),
+            },
+            mode: OperationMode::SpaceSaver,
+        },
+        BatchJob {
+            id: "job3".into(),
+            kind: JobKind::Compress {
+                source_dir: "src".into(),
+                archive_path: "c.zip".into(),
+            },
+            mode: OperationMode::SpaceSaver,
+        },
+    ];
+
+    let outcomes = run_batch_queue(&jobs, |j| {
+        if j.id == "job2_fail" {
+            Err(EngineError::InvalidArchive("corrupt".into()))
+        } else {
+            Ok(1024)
+        }
+    });
+
+    assert_eq!(outcomes.len(), 3);
+    assert!(outcomes[0].success);
+    assert!(!outcomes[1].success);
+    assert!(outcomes[2].success);
+
+    let advice_low = advise_operation_mode(12_000_000_000, 10_000_000_000, 10_000_000_000);
+    assert_eq!(advice_low.recommended_mode, OperationMode::SpaceSaver);
+
+    let advice_ok = advise_operation_mode(25_000_000_000, 10_000_000_000, 10_000_000_000);
+    assert_eq!(advice_ok.recommended_mode, OperationMode::Safe);
+}
+
+proptest! {
+    #[test]
+    fn proptest_zip_roundtrip_arbitrary_files(
+        files in prop::collection::vec(
+            ("[a-z0-9]{1,8}\\.txt", prop::collection::vec(any::<u8>(), 0..1024)),
+            1..8
+        )
+    ) {
+        // Deduplicate generated filenames
+        let mut unique = std::collections::BTreeMap::new();
+        for (name, data) in files {
+            unique.insert(name, data);
+        }
+
+        let mut comp_world = FakeWorld::new(Vec::new(), None);
+        for (name, data) in &unique {
+            comp_world.source_manager.add_source(name, data.clone());
+        }
+
+        compress_zip(
+            &mut comp_world.storage,
+            &mut comp_world.source_manager,
+            &mut comp_world.journal,
+            OperationMode::SpaceSaver,
+            DeletePolicy::PermanentDelete,
+            6,
+            None,
+            None,
+        ).unwrap();
+
+        let archive = comp_world.storage.get_data();
+        let mut ext_world = FakeWorld::new(archive, None);
+        extract_zip(
+            &mut ext_world.storage,
+            &mut ext_world.output,
+            &mut ext_world.journal,
+            OperationMode::SpaceSaver,
+            &SafetyPolicy::default(),
+            None,
+            false,
+            None,
+            None,
+        ).unwrap();
+
+        for (name, data) in &unique {
+            prop_assert_eq!(ext_world.output.read_file(Path::new(name)).unwrap(), data.clone());
+        }
+        prop_assert_eq!(ext_world.storage.len().unwrap(), 0);
+    }
+}
+
+#[test]
+fn test_real_filesystem_compress_and_reverse_extract() {
+    let dir = tempfile::tempdir().unwrap();
+    let src_dir = dir.path().join("src");
+    let out_dir = dir.path().join("out");
+    std::fs::create_dir_all(src_dir.join("nested")).unwrap();
+
+    let d1 = b"Real disk file 1 content".to_vec();
+    let d2 = b"Real disk file 2 content repeated repeated repeated!".to_vec();
+    std::fs::write(src_dir.join("a.txt"), &d1).unwrap();
+    std::fs::write(src_dir.join("nested").join("b.txt"), &d2).unwrap();
+
+    let zip_path = dir.path().join("real.zip");
+    let comp_journal_path = dir.path().join("real.comp.fold-journal");
+
+    {
+        let mut storage = FileStorage::create(&zip_path).unwrap();
+        let mut sources = FileSourceManager::new(src_dir.clone());
+        let mut journal = FileJournal::open_or_create(&comp_journal_path).unwrap();
+
+        let sum = compress_zip(
+            &mut storage,
+            &mut sources,
+            &mut journal,
+            OperationMode::SpaceSaver,
+            DeletePolicy::PermanentDelete,
+            6,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(sum.packed_count, 2);
+        assert!(!src_dir.join("a.txt").exists());
+        assert!(!src_dir.join("nested").join("b.txt").exists());
+    }
+
+    let ext_journal_path = dir.path().join("real.ext.fold-journal");
+    {
+        let mut storage = FileStorage::open(&zip_path).unwrap();
+        let mut output = DirOutput::new(out_dir.clone());
+        let mut journal = FileJournal::open_or_create(&ext_journal_path).unwrap();
+
+        let sum = extract_zip(
+            &mut storage,
+            &mut output,
+            &mut journal,
+            OperationMode::SpaceSaver,
+            &SafetyPolicy::default(),
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(sum.extracted_count, 2);
+        assert_eq!(std::fs::metadata(&zip_path).unwrap().len(), 0);
+    }
+
+    assert_eq!(std::fs::read(out_dir.join("a.txt")).unwrap(), d1);
+    assert_eq!(
+        std::fs::read(out_dir.join("nested").join("b.txt")).unwrap(),
+        d2
+    );
+}

@@ -1,0 +1,229 @@
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, State};
+
+use engine::{
+    advise_operation_mode, compress_zip, detect_format, dry_run_extract, extract_zip,
+    inspect_recovery_state, parse_central_directory, resume_compress_zip, resume_extract_zip,
+    ArchiveFormat, CompressSummary, DeletePolicy, DryRunReport, ExtractSummary, FormatCapabilities,
+    OperationMode, ProgressEvent, RecoveryState, SafetyPolicy, StorageAdvice,
+};
+use storage::{DirOutput, FileJournal, FileSourceManager, FileStorage, JournalEntryMeta};
+
+pub struct CancelState(pub Arc<AtomicBool>);
+
+#[derive(serde::Serialize)]
+pub struct ArchiveOverview {
+    pub format: ArchiveFormat,
+    pub capabilities: FormatCapabilities,
+    pub entries: Vec<JournalEntryMeta>,
+    pub dry_run: Option<DryRunReport>,
+}
+
+#[tauri::command]
+pub fn inspect_archive(archive_path: String) -> Result<ArchiveOverview, String> {
+    let p = PathBuf::from(&archive_path);
+    let storage = FileStorage::open(&p).map_err(|e| e.to_string())?;
+    let format = detect_format(&storage).map_err(|e| e.to_string())?;
+    let capabilities = format.capabilities();
+
+    let (entries, dry_run) = if format == ArchiveFormat::Zip {
+        let ents = parse_central_directory(&storage).map_err(|e| e.to_string())?;
+        let dr = dry_run_extract(&storage, &SafetyPolicy::default()).ok();
+        (ents, dr)
+    } else {
+        (Vec::new(), None)
+    };
+
+    Ok(ArchiveOverview {
+        format,
+        capabilities,
+        entries,
+        dry_run,
+    })
+}
+
+#[tauri::command]
+pub fn check_recovery(archive_path: String) -> Result<RecoveryState, String> {
+    let journal_path = PathBuf::from(&archive_path).with_extension("fold-journal");
+    if !journal_path.exists() {
+        return Ok(RecoveryState::Fresh);
+    }
+    let journal = FileJournal::open_or_create(&journal_path).map_err(|e| e.to_string())?;
+    inspect_recovery_state(&journal).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn advise_mode(
+    free_bytes: u64,
+    archive_or_source_bytes: u64,
+    estimated_output_bytes: u64,
+) -> StorageAdvice {
+    advise_operation_mode(free_bytes, archive_or_source_bytes, estimated_output_bytes)
+}
+
+#[tauri::command]
+pub fn cancel_current_job(cancel_state: State<CancelState>) {
+    cancel_state.0.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[tauri::command]
+pub fn run_extract(
+    app: AppHandle,
+    cancel_state: State<CancelState>,
+    archive_path: String,
+    dest_dir: String,
+    mode: OperationMode,
+    selected_indices: Option<Vec<usize>>,
+    enable_dedup: bool,
+) -> Result<ExtractSummary, String> {
+    cancel_state.0.store(false, std::sync::atomic::Ordering::Relaxed);
+    let p = PathBuf::from(&archive_path);
+    let journal_path = p.with_extension("fold-journal");
+
+    let mut storage = FileStorage::open(&p).map_err(|e| e.to_string())?;
+    let mut output = DirOutput::new(PathBuf::from(&dest_dir));
+    let mut journal = FileJournal::open_or_create(&journal_path).map_err(|e| e.to_string())?;
+    let sel_set: Option<HashSet<usize>> = selected_indices.map(|v| v.into_iter().collect());
+
+    let mut emit_progress = |ev: ProgressEvent| {
+        let _ = app.emit("fold://progress", ev);
+    };
+
+    extract_zip(
+        &mut storage,
+        &mut output,
+        &mut journal,
+        mode,
+        &SafetyPolicy::default(),
+        sel_set.as_ref(),
+        enable_dedup,
+        Some(&cancel_state.0),
+        Some(&mut emit_progress),
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn run_compress(
+    app: AppHandle,
+    cancel_state: State<CancelState>,
+    source_dir: String,
+    archive_path: String,
+    mode: OperationMode,
+    use_recycle_bin: bool,
+    compression_level: u32,
+) -> Result<CompressSummary, String> {
+    cancel_state.0.store(false, std::sync::atomic::Ordering::Relaxed);
+    let p = PathBuf::from(&archive_path);
+    let journal_path = p.with_extension("fold-journal");
+
+    let mut storage = FileStorage::create(&p).map_err(|e| e.to_string())?;
+    let mut sources = FileSourceManager::new(PathBuf::from(&source_dir));
+    let mut journal = FileJournal::open_or_create(&journal_path).map_err(|e| e.to_string())?;
+    let del = if use_recycle_bin {
+        DeletePolicy::RecycleBin
+    } else {
+        DeletePolicy::PermanentDelete
+    };
+
+    let mut emit_progress = |ev: ProgressEvent| {
+        let _ = app.emit("fold://progress", ev);
+    };
+
+    compress_zip(
+        &mut storage,
+        &mut sources,
+        &mut journal,
+        mode,
+        del,
+        compression_level,
+        Some(&cancel_state.0),
+        Some(&mut emit_progress),
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn run_resume_extract(
+    app: AppHandle,
+    cancel_state: State<CancelState>,
+    archive_path: String,
+    dest_dir: String,
+) -> Result<ExtractSummary, String> {
+    cancel_state.0.store(false, std::sync::atomic::Ordering::Relaxed);
+    let p = PathBuf::from(&archive_path);
+    let journal_path = p.with_extension("fold-journal");
+
+    let mut storage = FileStorage::open(&p).map_err(|e| e.to_string())?;
+    let mut output = DirOutput::new(PathBuf::from(&dest_dir));
+    let mut journal = FileJournal::open_or_create(&journal_path).map_err(|e| e.to_string())?;
+
+    let mut emit_progress = |ev: ProgressEvent| {
+        let _ = app.emit("fold://progress", ev);
+    };
+
+    resume_extract_zip(
+        &mut storage,
+        &mut output,
+        &mut journal,
+        OperationMode::SpaceSaver,
+        &SafetyPolicy::default(),
+        false,
+        Some(&cancel_state.0),
+        Some(&mut emit_progress),
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn run_resume_compress(
+    app: AppHandle,
+    cancel_state: State<CancelState>,
+    source_dir: String,
+    archive_path: String,
+) -> Result<CompressSummary, String> {
+    cancel_state.0.store(false, std::sync::atomic::Ordering::Relaxed);
+    let p = PathBuf::from(&archive_path);
+    let journal_path = p.with_extension("fold-journal");
+
+    let mut storage = FileStorage::open(&p).map_err(|e| e.to_string())?;
+    let mut sources = FileSourceManager::new(PathBuf::from(&source_dir));
+    let mut journal = FileJournal::open_or_create(&journal_path).map_err(|e| e.to_string())?;
+
+    let mut emit_progress = |ev: ProgressEvent| {
+        let _ = app.emit("fold://progress", ev);
+    };
+
+    resume_compress_zip(
+        &mut storage,
+        &mut sources,
+        &mut journal,
+        OperationMode::SpaceSaver,
+        DeletePolicy::PermanentDelete,
+        6,
+        Some(&cancel_state.0),
+        Some(&mut emit_progress),
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(CancelState(Arc::new(AtomicBool::new(false))))
+        .invoke_handler(tauri::generate_handler![
+            inspect_archive,
+            check_recovery,
+            advise_mode,
+            cancel_current_job,
+            run_extract,
+            run_compress,
+            run_resume_extract,
+            run_resume_compress,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Fold Tauri application");
+}
