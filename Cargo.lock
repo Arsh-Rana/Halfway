@@ -223,26 +223,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "engine"
-version = "0.1.0"
-dependencies = [
- "aes-gcm",
- "crc32fast",
- "flate2",
- "getrandom 0.2.17",
- "pbkdf2",
- "proptest",
- "serde",
- "serde_json",
- "sha2",
- "storage",
- "tar",
- "tempfile",
- "thiserror",
- "zstd",
-]
-
-[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -301,9 +281,51 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 name = "fold-cli"
 version = "0.1.0"
 dependencies = [
- "engine",
+ "fold-engine",
+ "fold-storage",
  "serde_json",
- "storage",
+]
+
+[[package]]
+name = "fold-engine"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "crc32fast",
+ "flate2",
+ "fold-storage",
+ "getrandom 0.2.17",
+ "pbkdf2",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror",
+ "zstd",
+]
+
+[[package]]
+name = "fold-storage"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "fold-worker"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
@@ -667,19 +689,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
-name = "storage"
-version = "0.1.0"
-dependencies = [
- "crc32fast",
- "libc",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -852,15 +861,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
-]
-
-[[package]]
-name = "worker"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror",
 ]
 
 [[package]]

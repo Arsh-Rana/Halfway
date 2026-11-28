@@ -8,8 +8,6 @@ members = [
 resolver = "2"
 
 [workspace.dependencies]
-storage = { path = "crates/storage" }
-engine = { path = "crates/engine" }
 crc32fast = "1.4"
 sha2 = "0.10"
 flate2 = "1.0"

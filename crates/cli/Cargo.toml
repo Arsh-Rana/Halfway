@@ -3,8 +3,17 @@ name = "fold-cli"
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
+description = "Pack and unpack archives without doubling your disk usage"
+repository = "https://github.com/Arsh-Rana/fold"
+readme = "../../README.md"
+keywords = ["archive", "zip", "compression", "cli", "disk-space"]
+categories = ["command-line-utilities", "compression"]
+
+[[bin]]
+name = "fold"
+path = "src/main.rs"
 
 [dependencies]
-storage = { workspace = true }
-engine = { workspace = true }
+storage = { package = "fold-storage", path = "../storage" }
+engine = { package = "fold-engine", path = "../engine" }
 serde_json = { workspace = true }

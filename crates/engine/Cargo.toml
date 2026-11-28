@@ -1,11 +1,19 @@
 [package]
-name = "engine"
+name = "fold-engine"
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
+description = "In-place reverse ZIP/.fold extraction and verify-then-delete compression engine"
+repository = "https://github.com/Arsh-Rana/fold"
+readme = "../../README.md"
+keywords = ["archive", "compression", "zip", "zstd", "crash-safe"]
+categories = ["compression", "filesystem"]
+
+[lib]
+name = "engine"
 
 [dependencies]
-storage = { workspace = true }
+storage = { package = "fold-storage", path = "../storage" }
 crc32fast = { workspace = true }
 sha2 = { workspace = true }
 flate2 = { workspace = true }

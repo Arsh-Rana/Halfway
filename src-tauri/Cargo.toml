@@ -16,6 +16,6 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-storage = { path = "../crates/storage" }
-engine = { path = "../crates/engine" }
-worker = { path = "../crates/worker" }
+storage = { package = "fold-storage", path = "../crates/storage" }
+engine = { package = "fold-engine", path = "../crates/engine" }
+worker = { package = "fold-worker", path = "../crates/worker" }

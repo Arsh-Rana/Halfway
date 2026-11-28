@@ -1,8 +1,16 @@
 [package]
-name = "storage"
+name = "fold-storage"
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
+description = "Crash-safe storage, journal, and FakeWorld traits for Fold in-place archiver"
+repository = "https://github.com/Arsh-Rana/fold"
+readme = "../../README.md"
+keywords = ["archive", "storage", "crash-safe", "journal"]
+categories = ["filesystem"]
+
+[lib]
+name = "storage"
 
 [dependencies]
 crc32fast = { workspace = true }
