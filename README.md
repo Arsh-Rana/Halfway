@@ -6,11 +6,23 @@
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 [![Rust](https://img.shields.io/badge/rust-1.80%2B-orange.svg)](https://www.rust-lang.org/)
 
-> **Status: early.** The core Rust crates (`storage`, `engine`, `worker`, `fold-cli`) have 19 passing tests covering reverse ZIP extraction, verify-then-delete ZIP compression, `.tar.gz` round-trips, and `FakeWorld` crash-injection loops. ZIP64 >4 GiB fixtures, real OS hole-punching (`FSCTL_SET_ZERO_DATA` / `fallocate`), the Tauri 2 desktop bundle, Android SAF/ForegroundService, and external C/C++ workers (`7z`, `rar`, `cab`, etc.) are scaffolds or untested on real hardware.
+> **Status: early.** The core Rust crates (`fold-storage`, `fold-engine`, `fold-worker`, `fold-cli`) have 36 passing tests covering reverse ZIP extraction, verify-then-delete ZIP compression, native `.fold` (seekable Zstd + Reed-Solomon + AES-256-GCM), `.tar.gz`, Windows MotW propagation, nested preview, differential checks, and `FakeWorld` crash-injection loops. Real OS hole-punching (`FSCTL_SET_ZERO_DATA` / `fallocate`), the Tauri 2 desktop bundle, Android SAF/ForegroundService, and external C/C++ workers (`7z`, `rar`, `cab`, etc.) are scaffolds or untested on real hardware.
 
 ## Why Fold Exists
 
-Standard archivers require up to **2× disk space**: unpacking a 10 GB archive needs 10 GB more free space before you can delete the archive, and packing a 10 GB folder needs another 10 GB before you can delete the originals. Fold frees space incrementally during both operations using a crash-safe write-ahead journal.
+Standard archivers require up to **2× disk space**: unpacking a 10 GB archive needs 10 GB more free space before you can delete the archive, and packing a 10 GB folder needs another 10 GB before you can delete the originals. Fold frees space incrementally during both operations using a crash-safe, checksummed redundant journal.
+
+![Fold vs Normal Extraction Disk Usage](docs/assets/demo.gif)
+
+### Early Benchmark (64 MB Mixed Dataset -> 32.04 MB ZIP)
+
+| Operation | Tool / Mode | Time | Peak Disk Used | Extra Disk Over Dataset |
+|---|---|---:|---:|---:|
+| Compress | **Fold (`--space-saver`)** | `1.20 s` | **64.01 MB** | **+0.01 MB** |
+| Extract | **Fold (`--space-saver --fast`)** | `0.23 s` | **68.02 MB** | `+4.02 MB` |
+| Extract | Normal (`bsdtar` / `libarchive`) | `0.07 s` | `96.04 MB` | `+32.04 MB` |
+
+See [docs/BENCHMARK.md](docs/BENCHMARK.md) and [scripts/benchmark.ps1](scripts/benchmark.ps1).
 
 ## How It Works
 
@@ -66,26 +78,42 @@ Standard archivers require up to **2× disk space**: unpacking a 10 GB archive n
 
 ## Supported Formats (Summary)
 
-- **Native Rust (Done)**: `.zip` (extract & create), `.tar.gz` (extract & create).
+- **Native Rust (Done)**: `.zip` (extract & create), `.fold` (seekable Zstd + Reed-Solomon recovery + optional AES-256-GCM), `.tar.gz` (extract & create).
 - **Planned / Sandboxed Worker**: `.zipx`, `.7z`, `.rar`/`.r00`/`.rev`, `.tar.zst`, `.cab`, `.lzh`/`.lha`, and Safe-only legacy formats (`.arj`, `.arc`, `.zoo`, `.pak`, `.sit`, `.sitx`, `.pea`, `.ace`). `.uha` is rejected as unsupported. See [docs/FORMATS.md](docs/FORMATS.md).
 
-## Build & Usage
+## Install & Usage
 
+### Prebuilt CLI Binaries
+Download the prebuilt `fold` binary from [GitHub Releases](https://github.com/Arsh-Rana/fold/releases).
+
+### Install via Cargo
+```bash
+# Install directly from GitHub today:
+cargo install --git https://github.com/Arsh-Rana/fold fold-cli
+
+# Or once published to crates.io:
+cargo install fold-cli
+```
+
+### Build from Source & Quick Examples
 ```bash
 # Run all core workspace tests (storage, engine, worker, cli)
 cargo test --workspace
 
 # Inspect an archive (magic bytes + capabilities)
-cargo run -p fold-cli -- detect archive.zip
+fold detect archive.zip
 
-# Dry-run & safety check
-cargo run -p fold-cli -- dry-run archive.zip
+# Dry-run & exact space preflight ("Needs X free, peak Y, saves Z vs normal")
+fold dry-run archive.zip
 
-# Extract in Space-saver mode
-cargo run -p fold-cli -- extract archive.zip ./out --space-saver
+# Preview nested archives without extracting to disk
+fold preview outer.zip
 
-# Compress in Space-saver mode (moving originals to .fold_recycle)
-cargo run -p fold-cli -- compress ./source_dir archive.zip --space-saver --recycle
+# Extract in Space-saver mode (--fast enables parallel decode, group commit & lag window)
+fold extract archive.zip ./out --space-saver --fast
+
+# Compress into native .fold with Reed-Solomon recovery & AES-256-GCM encryption
+fold compress ./source_dir archive.fold --space-saver --recovery --password mypass
 ```
 
 ## Safety Guarantees
@@ -99,6 +127,7 @@ cargo run -p fold-cli -- compress ./source_dir archive.zip --space-saver --recyc
 
 - [Architecture](docs/ARCHITECTURE.md)
 - [Design & Threat Model](docs/DESIGN.md)
+- [Benchmarks](docs/BENCHMARK.md)
 - [Format Matrix & Licensing](docs/FORMATS.md)
 - [Testing & Known Gaps](docs/TESTING.md)
 - [Roadmap](docs/ROADMAP.md)

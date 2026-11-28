@@ -9,8 +9,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-engine = { path = "../crates/engine" }
-storage = { path = "../crates/storage" }
+engine = { package = "fold-engine", path = "../crates/engine" }
+storage = { package = "fold-storage", path = "../crates/storage" }
 
 [[bin]]
 name = "fuzz_zip_cd"
