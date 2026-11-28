@@ -61,6 +61,49 @@ impl SafFdStorage {
     }
 }
 
+/// Returns `true` if `err` indicates storage permission revocation or removable-media loss
+/// (SD card ejected/unmounted), so callers pause safely instead of retrying or truncating.
+pub fn is_permission_or_media_lost(err: &StorageError) -> bool {
+    match err {
+        StorageError::Io(io_err) => {
+            let perm = io_err.kind() == std::io::ErrorKind::PermissionDenied;
+            #[cfg(unix)]
+            {
+                let unix_lost = io_err.raw_os_error().is_some_and(|raw| {
+                    matches!(
+                        raw,
+                        libc::EACCES
+                            | libc::ENODEV
+                            | libc::ENXIO
+                            | libc::EROFS
+                            | libc::EIO
+                            | libc::EBADF
+                            | libc::ESTALE
+                    )
+                });
+                perm || unix_lost
+            }
+            #[cfg(not(unix))]
+            {
+                perm
+            }
+        }
+        StorageError::Other(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            lower.contains("securityexception")
+                || lower.contains("permission denial")
+                || lower.contains("permission revoked")
+                || lower.contains("media_lost")
+                || lower.contains("deadobjectexception")
+                || lower.contains("enodev")
+                || lower.contains("enxio")
+                || lower.contains("erofs")
+                || lower.contains("eacces")
+        }
+        _ => false,
+    }
+}
+
 #[cfg(unix)]
 impl Storage for SafFdStorage {
     fn len(&self) -> Result<u64, StorageError> {
