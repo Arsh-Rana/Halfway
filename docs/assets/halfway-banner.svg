@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 220" width="960" height="220" role="img" aria-label="Halfway — Pack and unpack archives without doubling disk usage">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B1114"/>
+      <stop offset="60%" stop-color="#0F181B"/>
+      <stop offset="100%" stop-color="#0A211C"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.18" cy="0.5" r="0.45">
+      <stop offset="0%" stop-color="#18A585" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#18A585" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="960" height="220" rx="20" fill="url(#bg)"/>
+  <rect width="960" height="220" rx="20" fill="url(#glow)"/>
+  <rect x="0.75" y="0.75" width="958.5" height="218.5" rx="19.5" fill="none" stroke="#1E332E" stroke-width="1.5"/>
+
+  <!-- Halfway Folded-Sheet App Icon -->
+  <g transform="translate(56, 46)">
+    <rect width="128" height="128" rx="30" fill="#F2EFE6"/>
+    <path d="M 35 28 H 76 L 93 45 V 63 H 35 Z" fill="#0B6B56"/>
+    <path d="M 76 28 L 93 45 H 76 Z" fill="#074A3B"/>
+    <path d="M 38 66 V 97 H 90 V 66" fill="none" stroke="#0B6B56" stroke-width="5.5" stroke-dasharray="9 6" stroke-linecap="butt"/>
+  </g>
+
+  <!-- Title & Tagline -->
+  <text x="216" y="102" fill="#F4F6F5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="48" font-weight="700" letter-spacing="-0.03em">Halfway</text>
+  <text x="216" y="138" fill="#A3B5B0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="18" font-weight="400">Pack and unpack archives without doubling your disk usage.</text>
+
+  <!-- Feature Pills -->
+  <g transform="translate(216, 158)" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12.5" font-weight="600">
+    <rect x="0" y="0" width="126" height="28" rx="14" fill="#102C25" stroke="#18A585" stroke-opacity="0.5"/>
+    <text x="63" y="18.5" fill="#4AD2B3" text-anchor="middle">Rust + Tauri 2</text>
+
+    <rect x="136" y="0" width="114" height="28" rx="14" fill="#131B20" stroke="#283840"/>
+    <text x="193" y="18.5" fill="#CBD5D2" text-anchor="middle">Windows x64</text>
+
+    <rect x="260" y="0" width="114" height="28" rx="14" fill="#131B20" stroke="#283840"/>
+    <text x="317" y="18.5" fill="#CBD5D2" text-anchor="middle">Android APK</text>
+
+    <rect x="384" y="0" width="144" height="28" rx="14" fill="#131B20" stroke="#283840"/>
+    <text x="456" y="18.5" fill="#CBD5D2" text-anchor="middle">Crash-Safe Journal</text>
+  </g>
+</svg>

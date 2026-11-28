@@ -1,15 +1,15 @@
-# Architecture
+# Halfway Architecture
 
 ## Workspace Layout
 
 ```text
-fold/
+Halfway/
 ├─ crates/
 │  ├─ storage/     # Storage, Output, Journal, SourceManager traits + Real FS + FakeWorld
-│  ├─ engine/      # Pure state machine: extract, compress, ZIP/tar.gz, safety, batch
+│  ├─ engine/      # Pure state machine: extract, compress, ZIP/tar.gz/.fold, safety, batch
 │  ├─ worker/      # Sandboxed subprocess IPC for untrusted C/C++ format parsers
 │  └─ cli/         # `fold-cli` command-line interface
-├─ src-tauri/      # Tauri 2 backend commands, progress event emitter, Android Kotlin bridge
+├─ src-tauri/      # Tauri 2 backend commands, GitHub Releases updater, Android Kotlin bridge
 ├─ ui/             # React + TypeScript (strict) + Zustand + TanStack Virtual UI
 ├─ scripts/        # Benchmark scripts
 └─ docs/           # Architecture, design, formats, testing, roadmap
@@ -17,7 +17,7 @@ fold/
 
 ## System & State Diagrams
 
-![Fold System Architecture](diagrams/architecture.svg)
+![Halfway System Architecture](diagrams/architecture.svg)
 
 ![Extract and Compress Journal State Machine](diagrams/journal-state-machine.svg)
 

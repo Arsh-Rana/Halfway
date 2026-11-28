@@ -1,128 +1,69 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 540" width="1200" height="540" role="img" aria-labelledby="rec-title rec-desc">
-  <title id="rec-title">Fold Crash Recovery Flow</title>
-  <desc id="rec-desc">How Fold detects interrupted jobs from journal envelopes on restart, generates a RecoveryReport, and idempotently heals partial truncations or deletions.</desc>
-  <style>
-    svg {
-      --paper: #faf8f4;
-      --paper-2: #ece9e1;
-      --ink: #1a1917;
-      --muted: #5a5750;
-      --soft: #68645c;
-      --rule: #d6d2c7;
-      --accent: #2754c4;
-      --accent-tint: #e5ecf9;
-      --caution: #995005;
-      --caution-tint: #f7ecd9;
-      --safe: #167a3e;
-      --safe-tint: #e3f2e8;
-      background-color: var(--paper);
-      font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
-    }
-    @media (prefers-color-scheme: dark) {
-      svg {
-        --paper: #141413;
-        --paper-2: #242320;
-        --ink: #efede8;
-        --muted: #a8a49c;
-        --soft: #8d887f;
-        --rule: #33312d;
-        --accent: #638ef0;
-        --accent-tint: #1a2334;
-        --caution: #e39a2b;
-        --caution-tint: #2b2214;
-        --safe: #34c76b;
-        --safe-tint: #18291e;
-      }
-    }
-    .box { fill: var(--paper); stroke: var(--rule); stroke-width: 1.2; rx: 6px; }
-    .box-focal { fill: var(--accent-tint); stroke: var(--accent); stroke-width: 1.5; rx: 6px; }
-    .box-caution { fill: var(--caution-tint); stroke: var(--caution); stroke-width: 1.4; rx: 6px; }
-    .box-safe { fill: var(--safe-tint); stroke: var(--safe); stroke-width: 1.4; rx: 6px; }
-    .box-muted { fill: var(--paper-2); stroke: var(--rule); stroke-width: 1.2; rx: 6px; }
-    .node-name { fill: var(--ink); font-size: 13.5px; font-weight: 600; }
-    .node-sub { fill: var(--muted); font-family: "JetBrains Mono", "Consolas", ui-monospace, monospace; font-size: 10.5px; }
-    .arrow { fill: none; stroke: var(--muted); stroke-width: 1.4; }
-    .arrow-accent { fill: none; stroke: var(--accent); stroke-width: 1.5; }
-    .label-mask { fill: var(--paper); }
-    .arrow-label { fill: var(--muted); font-family: "JetBrains Mono", "Consolas", ui-monospace, monospace; font-size: 10px; }
-    .title { fill: var(--ink); font-size: 18px; font-weight: 600; }
-    .subtitle { fill: var(--muted); font-size: 12px; }
-  </style>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 380" width="960" height="380" role="img" aria-label="Halfway Crash Recovery Flow">
   <defs>
-    <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 1 2 L 8 5 L 1 8 z" fill="var(--muted)" />
-    </marker>
-    <marker id="ah-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 1 2 L 8 5 L 1 8 z" fill="var(--accent)" />
+    <linearGradient id="crBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B1114"/>
+      <stop offset="100%" stop-color="#0F191C"/>
+    </linearGradient>
+    <marker id="crArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#18A585"/>
     </marker>
   </defs>
 
-  <rect width="1200" height="540" fill="var(--paper)" />
-  <text x="40" y="40" class="title">Crash-Recovery Flow</text>
-  <text x="40" y="58" class="subtitle">Executed on startup after app swipe-away, process kill, battery-loss shutdown, or permission loss</text>
+  <rect width="960" height="380" rx="18" fill="url(#crBg)"/>
+  <rect x="0.75" y="0.75" width="958.5" height="378.5" rx="17.5" fill="none" stroke="#1E332E" stroke-width="1.5"/>
 
-  <!-- Row 1: Startup -> Read Journal -> Checksum self-heal -> Decision -->
-  <line x1="250" y1="126" x2="328" y2="126" class="arrow" marker-end="url(#ah)" />
-  <line x1="600" y1="126" x2="682" y2="126" class="arrow-accent" marker-end="url(#ah-accent)" />
+  <text x="32" y="42" fill="#F4F6F5" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="20" font-weight="700">Crash Recovery &amp; Idempotent Resume</text>
+  <text x="32" y="64" fill="#8FA39E" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="13">Verified exhaustively across every I/O boundary via FakeWorld fault injection.</text>
 
-  <!-- Branch 1: Fresh/Finished -> Normal Home (right side) -->
-  <path d="M 920,126 H 1000 Q 1008,126 1008,134 V 184" class="arrow" marker-end="url(#ah)" />
-  <rect x="928" y="116" width="66" height="14" class="label-mask" />
-  <text x="961" y="126" text-anchor="middle" class="arrow-label">Fresh/Done</text>
+  <!-- Step 1 -->
+  <g transform="translate(32, 96)">
+    <rect width="260" height="106" rx="12" fill="#121C20" stroke="#24383C"/>
+    <text x="20" y="28" fill="#4AD2B3" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11" font-weight="700">ON STARTUP / REOPEN</text>
+    <text x="20" y="52" fill="#F4F6F5" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="14" font-weight="600">Inspect Journal + .bak</text>
+    <text x="20" y="72" fill="#8FA39E" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="12">Self-heal torn trailing JSON lines</text>
+    <text x="20" y="90" fill="#8FA39E" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="12">Drop uncommitted .part files</text>
+  </g>
 
-  <!-- Branch 2: InProgress -> ResumeCard (down) -->
-  <path d="M 800,160 V 188 Q 800,196 792,196 H 510 Q 502,196 502,204 V 222" class="arrow-accent" marker-end="url(#ah-accent)" />
-  <rect x="598" y="187" width="84" height="14" class="label-mask" />
-  <text x="640" y="197" text-anchor="middle" class="arrow-label">InProgress</text>
+  <!-- Step 2: Decision -->
+  <g transform="translate(332, 96)">
+    <rect width="276" height="106" rx="12" fill="#102420" stroke="#18A585" stroke-opacity="0.7"/>
+    <text x="20" y="28" fill="#4AD2B3" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11" font-weight="700">PLAIN-LANGUAGE RECOVERY CARD</text>
+    <text x="20" y="52" fill="#F4F6F5" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="14" font-weight="600">Resume or Stop &amp; Keep</text>
+    <text x="20" y="72" fill="#A3B5B0" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="12">Shows completed vs remaining counts</text>
+    <text x="20" y="90" fill="#A3B5B0" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="12">and exact bytes preserved</text>
+  </g>
 
-  <!-- ResumeCard -> User Action: Left = Stop & Keep Done, Down = Resume -->
-  <path d="M 340,260 H 198 Q 190,260 190,268 V 330" class="arrow" marker-end="url(#ah)" />
-  <rect x="218" y="250" width="90" height="14" class="label-mask" />
-  <text x="263" y="260" text-anchor="middle" class="arrow-label">Keep done</text>
+  <!-- Step 3: Outcomes -->
+  <g transform="translate(648, 96)">
+    <rect width="280" height="48" rx="10" fill="#102420" stroke="#18A585"/>
+    <text x="16" y="21" fill="#4AD2B3" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="700">RESUME</text>
+    <text x="16" y="38" fill="#CBD5D2" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11.5">Idempotently finish truncate/delete &amp; continue</text>
 
-  <line x1="502" y1="296" x2="502" y2="330" class="arrow-accent" marker-end="url(#ah-accent)" />
-  <rect x="510" y="304" width="86" height="14" class="label-mask" />
-  <text x="516" y="314" class="arrow-label">Resume job</text>
+    <rect y="58" width="280" height="48" rx="10" fill="#121C20" stroke="#E3B341" stroke-opacity="0.7"/>
+    <text x="16" y="79" fill="#E3B341" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="700">STOP &amp; KEEP WHAT'S DONE</text>
+    <text x="16" y="96" fill="#CBD5D2" font-family="Inter, -apple-system, 'Segoe UI', sans-serif" font-size="11.5">Rewrite Central Dir for remaining entries</text>
+  </g>
 
-  <!-- Resume Job -> Extract Tail & Compress Tail -->
-  <path d="M 502,402 V 420 Q 502,428 494,428 H 376 Q 368,428 368,436 V 450" class="arrow" marker-end="url(#ah)" />
-  <path d="M 620,402 V 420 Q 620,428 628,428 H 840 Q 848,428 848,436 V 450" class="arrow" marker-end="url(#ah)" />
+  <line x1="292" y1="149" x2="328" y2="149" stroke="#18A585" stroke-width="1.8" marker-end="url(#crArrow)"/>
+  <line x1="608" y1="120" x2="644" y2="120" stroke="#18A585" stroke-width="1.8" marker-end="url(#crArrow)"/>
+  <line x1="608" y1="178" x2="644" y2="178" stroke="#18A585" stroke-width="1.8" marker-end="url(#crArrow)"/>
 
-  <!-- Nodes -->
-  <rect x="40" y="92" width="210" height="68" class="box" />
-  <text x="58" y="118" class="node-name">App / CLI Startup</text>
-  <text x="58" y="138" class="node-sub">check active-job pointer</text>
+  <!-- 4 Crash Scenarios Grid -->
+  <g transform="translate(32, 234)" font-family="Inter, -apple-system, 'Segoe UI', sans-serif">
+    <rect width="438" height="54" rx="10" fill="#0E1518" stroke="#223338"/>
+    <text x="16" y="22" fill="#F4F6F5" font-size="12.5" font-weight="600">Extract crash before ExtractDone</text>
+    <text x="16" y="40" fill="#8FA39E" font-size="11.5">Archive untouched; entry re-extracted atomically.</text>
 
-  <rect x="330" y="92" width="270" height="68" class="box" />
-  <text x="348" y="118" class="node-name">FileJournal Open &amp; Heal</text>
-  <text x="348" y="138" class="node-sub">verify seq + CRC32; fallback .bak</text>
+    <rect x="458" width="438" height="54" rx="10" fill="#0E1518" stroke="#223338"/>
+    <text x="474" y="22" fill="#F4F6F5" font-size="12.5" font-weight="600">Extract crash between ExtractDone &amp; truncate</text>
+    <text x="474" y="40" fill="#8FA39E" font-size="11.5">Resume detects len &gt; lowest_truncated_to and finishes truncate.</text>
 
-  <rect x="684" y="92" width="236" height="68" class="box-focal" />
-  <text x="702" y="118" class="node-name">describe_recovery_state</text>
-  <text x="702" y="138" class="node-sub">inspect journal records</text>
+    <rect y="66" width="438" height="54" rx="10" fill="#0E1518" stroke="#223338"/>
+    <text x="16" y="88" fill="#F4F6F5" font-size="12.5" font-weight="600">Compress crash before CompressPacked</text>
+    <text x="16" y="106" fill="#8FA39E" font-size="11.5">Source file intact; trailing un-journaled archive bytes truncated.</text>
 
-  <rect x="900" y="186" width="230" height="58" class="box-safe" />
-  <text x="918" y="211" class="node-name">Home Screen Ready</text>
-  <text x="918" y="229" class="node-sub">no pending recovery</text>
-
-  <rect x="340" y="224" width="324" height="72" class="box-caution" />
-  <text x="358" y="250" class="node-name">ResumeCard (RecoveryReport)</text>
-  <text x="358" y="269" class="node-sub">completed / remaining / bytes preserved</text>
-  <text x="358" y="284" class="node-sub">drops uncommitted *.part temps safely</text>
-
-  <rect x="64" y="332" width="252" height="70" class="box-muted" />
-  <text x="82" y="358" class="node-name">Finalize Partial Archive</text>
-  <text x="82" y="378" class="node-sub">rewrite valid CD for remaining</text>
-
-  <rect x="380" y="332" width="320" height="70" class="box-focal" />
-  <text x="398" y="358" class="node-name">Idempotent Tail Healing</text>
-  <text x="398" y="378" class="node-sub">re-apply last journal boundary-&gt;continue</text>
-
-  <rect x="190" y="452" width="360" height="62" class="box" />
-  <text x="208" y="477" class="node-name">Extract Resume Path</text>
-  <text x="208" y="496" class="node-sub">if storage.len() &gt; lowest_truncated_to -&gt; truncate</text>
-
-  <rect x="640" y="452" width="420" height="62" class="box" />
-  <text x="658" y="477" class="node-name">Compress Resume Path</text>
-  <text x="658" y="496" class="node-sub">finish delete for CompressPacked; trim trailing bytes</text>
+    <rect x="458" y="66" width="438" height="54" rx="10" fill="#0E1518" stroke="#223338"/>
+    <text x="474" y="88" fill="#F4F6F5" font-size="12.5" font-weight="600">Compress crash between CompressPacked &amp; delete</text>
+    <text x="474" y="106" fill="#8FA39E" font-size="11.5">Resume sees verified journal record and completes source removal.</text>
+  </g>
 </svg>
