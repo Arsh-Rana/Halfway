@@ -1031,3 +1031,179 @@ input[type="checkbox"]:focus-visible {
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
 }
+
+/* Mobile-first shell, FreedCounter, Settings & Bottom Action Bar */
+.app-shell {
+  min-height: 100dvh;
+  padding-top: max(var(--space-3), env(safe-area-inset-top));
+  padding-bottom: max(var(--space-3), env(safe-area-inset-bottom));
+  overflow-x: hidden;
+}
+
+.app-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  flex: 1 1 auto;
+}
+
+.app-shell--with-bar .app-main {
+  padding-bottom: calc(88px + env(safe-area-inset-bottom));
+}
+
+.fold-icon-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 var(--space-2);
+}
+
+.fold-freed-counter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-canvas);
+}
+
+.fold-freed-counter__top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.fold-freed-counter__primary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.fold-freed-counter__value {
+  font-size: var(--text-xl);
+  font-weight: 600;
+  color: var(--safe);
+}
+
+.fold-freed-counter__metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.fold-freed-counter__cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.virtual-list--phone {
+  height: min(320px, 42dvh);
+}
+
+.fold-settings-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.bottom-action-bar {
+  position: fixed;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 100%;
+  max-width: 960px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom));
+  background-color: var(--bg-surface);
+  border-top: 1px solid var(--border-default);
+}
+
+.bottom-action-bar__primary {
+  flex: 1 1 auto;
+  min-height: 44px;
+}
+
+.bottom-action-bar__btn {
+  flex: 1 1 0;
+  min-height: 44px;
+}
+
+.bottom-action-bar .fold-hold-btn {
+  width: 100%;
+  min-height: 44px;
+  justify-content: center;
+}
+
+.bottom-action-bar .fold-hold-btn__fill-text {
+  width: 100%;
+  justify-content: center;
+}
+
+.bottom-action-bar__primary > .fold-btn {
+  flex: 1 1 0;
+  min-height: 44px;
+}
+
+@media (max-width: 600px) {
+  .app-shell {
+    padding-left: var(--space-3);
+    padding-right: var(--space-3);
+  }
+
+  .bottom-action-bar {
+    padding-left: var(--space-3);
+    padding-right: var(--space-3);
+  }
+
+  .fold-btn,
+  .fold-btn--sm,
+  .fold-btn--md,
+  .fold-hold-btn,
+  .fold-segmented__option,
+  .input,
+  .checkbox {
+    min-height: 44px;
+  }
+
+  .fold-segmented__option {
+    height: auto;
+    padding: var(--space-2) var(--space-1);
+  }
+
+  .fold-dropzone {
+    padding: var(--space-4);
+  }
+
+  .virtual-row {
+    height: 36px;
+  }
+
+  .entry-stage {
+    width: 56px;
+  }
+
+  .entry-size {
+    width: 62px;
+  }
+
+  .fold-freed-counter__metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .dry-run-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}

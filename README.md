@@ -14,6 +14,17 @@ Standard archivers require up to **2× disk space**: unpacking a 10 GB archive n
 
 ![Fold vs Normal Extraction Disk Usage](docs/assets/demo.gif)
 
+## Mobile UI (360–412 px, One-Handed)
+
+| Screen | 360 px (Dark) | 412 px (Light) |
+|---|---|---|
+| Home | ![Home 360px](docs/assets/mobile/home-360.png) | ![Home 412px](docs/assets/mobile/home-412.png) |
+| Preflight | ![Preflight 360px](docs/assets/mobile/preflight-360.png) | ![Preflight 412px](docs/assets/mobile/preflight-412.png) |
+| Progress | ![Progress 360px](docs/assets/mobile/progress-360.png) | ![Progress 412px](docs/assets/mobile/progress-412.png) |
+| Resume | ![Resume 360px](docs/assets/mobile/resume-360.png) | ![Resume 412px](docs/assets/mobile/resume-412.png) |
+| Done | ![Done 360px](docs/assets/mobile/done-360.png) | ![Done 412px](docs/assets/mobile/done-412.png) |
+| Settings | ![Settings 360px](docs/assets/mobile/settings-360.png) | ![Settings 412px](docs/assets/mobile/settings-412.png) |
+
 ### Early Benchmark (64 MB Mixed Dataset -> 32.04 MB ZIP)
 
 | Operation | Tool / Mode | Time | Peak Disk Used | Extra Disk Over Dataset |
