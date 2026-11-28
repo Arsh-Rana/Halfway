@@ -1,10 +1,10 @@
 use engine::{
-    compress_zip, detect_format, dry_run_extract, extract_zip, resume_compress_zip,
-    resume_extract_zip, salvage_local_headers, verify_only_extract, DeletePolicy, OperationMode,
-    SafetyPolicy,
+    compress_zip, detect_format, dry_run_extract, enforce_probe_for_mode, extract_zip,
+    resume_compress_zip, resume_extract_zip, salvage_local_headers, verify_only_extract,
+    DeletePolicy, OperationMode, SafetyPolicy,
 };
 use std::path::PathBuf;
-use storage::{DirOutput, FileJournal, FileSourceManager, FileStorage};
+use storage::{probe_space_saver_support, DirOutput, FileJournal, FileSourceManager, FileStorage};
 
 fn print_usage() {
     eprintln!(
@@ -72,7 +72,18 @@ fn main() {
         "extract" if args.len() >= 4 => {
             let archive_path = PathBuf::from(&args[2]);
             let dest_dir = PathBuf::from(&args[3]);
-            let mode = parse_mode(&args);
+            let requested_mode = parse_mode(&args);
+            let mode = if requested_mode == OperationMode::SpaceSaver {
+                let probe_dir = archive_path.parent().unwrap_or(&dest_dir);
+                let probe = probe_space_saver_support(probe_dir).expect("Volume probe failed");
+                let (eff, warn) = enforce_probe_for_mode(requested_mode, &probe);
+                if let Some(msg) = warn {
+                    eprintln!("WARNING: {}", msg);
+                }
+                eff
+            } else {
+                requested_mode
+            };
             let journal_path = archive_path.with_extension("fold-journal");
 
             let mut storage = FileStorage::open(&archive_path).expect("Open archive");
@@ -123,7 +134,17 @@ fn main() {
         "compress" if args.len() >= 4 => {
             let src_dir = PathBuf::from(&args[2]);
             let archive_path = PathBuf::from(&args[3]);
-            let mode = parse_mode(&args);
+            let requested_mode = parse_mode(&args);
+            let mode = if requested_mode == OperationMode::SpaceSaver {
+                let probe = probe_space_saver_support(&src_dir).expect("Volume probe failed");
+                let (eff, warn) = enforce_probe_for_mode(requested_mode, &probe);
+                if let Some(msg) = warn {
+                    eprintln!("WARNING: {}", msg);
+                }
+                eff
+            } else {
+                requested_mode
+            };
             let del = if args.iter().any(|a| a == "--recycle") {
                 DeletePolicy::RecycleBin
             } else {

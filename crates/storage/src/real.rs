@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::error::StorageError;
-use crate::journal::{JournalRecord, SourceFileInfo};
+use crate::journal::{parse_and_verify_lines, JournalEnvelope, JournalRecord, SourceFileInfo};
 use crate::traits::{Journal, Output, SourceManager, Storage};
 
 pub struct FileStorage {
@@ -326,50 +326,130 @@ impl Output for DirOutput {
 
 pub struct FileJournal {
     file_path: PathBuf,
+    backup_path: PathBuf,
     file: File,
+    backup_file: File,
+    next_seq: u64,
 }
 
 impl FileJournal {
+    pub fn backup_path_for(path: &Path) -> PathBuf {
+        let mut os = path.as_os_str().to_os_string();
+        os.push(".bak");
+        PathBuf::from(os)
+    }
+
     pub fn open_or_create(path: &Path) -> Result<Self, StorageError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
+        let backup_path = Self::backup_path_for(path);
+
         let file = OpenOptions::new()
             .read(true)
             .create(true)
             .append(true)
             .open(path)?;
+        let backup_file = OpenOptions::new()
+            .read(true)
+            .create(true)
+            .append(true)
+            .open(&backup_path)?;
+
+        let existing_len = Self::read_verified_pair(path, &backup_path)
+            .map(|v| v.len() as u64)
+            .unwrap_or(0);
+
         Ok(Self {
             file_path: path.to_path_buf(),
+            backup_path,
             file,
+            backup_file,
+            next_seq: existing_len,
         })
+    }
+
+    fn read_lines_from(path: &Path) -> Result<Vec<String>, StorageError> {
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        let file = File::open(path)?;
+        let reader = BufReader::new(file);
+        let mut lines = Vec::new();
+        for l in reader.lines() {
+            lines.push(l?);
+        }
+        Ok(lines)
+    }
+
+    fn write_all_envelopes(path: &Path, envs: &[JournalEnvelope]) -> Result<(), StorageError> {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)?;
+        for env in envs {
+            writeln!(f, "{}", serde_json::to_string(env)?)?;
+        }
+        f.sync_all()?;
+        Ok(())
+    }
+
+    fn read_verified_pair(
+        primary_path: &Path,
+        backup_path: &Path,
+    ) -> Result<Vec<JournalEnvelope>, StorageError> {
+        let p_res = Self::read_lines_from(primary_path).and_then(|l| parse_and_verify_lines(&l));
+        let b_res = Self::read_lines_from(backup_path).and_then(|l| parse_and_verify_lines(&l));
+
+        match (p_res, b_res) {
+            (Ok(p), Ok(b)) => {
+                if p.len() >= b.len() {
+                    if p.len() > b.len() {
+                        let _ = Self::write_all_envelopes(backup_path, &p);
+                    }
+                    Ok(p)
+                } else {
+                    let _ = Self::write_all_envelopes(primary_path, &b);
+                    Ok(b)
+                }
+            }
+            (Ok(p), Err(_)) => {
+                // Heal corrupted backup from verified primary
+                let _ = Self::write_all_envelopes(backup_path, &p);
+                Ok(p)
+            }
+            (Err(_), Ok(b)) => {
+                // Heal corrupted primary from verified backup
+                let _ = Self::write_all_envelopes(primary_path, &b);
+                Ok(b)
+            }
+            (Err(pe), Err(be)) => Err(StorageError::CorruptJournal(format!(
+                "Both primary and backup journals corrupted (primary: {}; backup: {})",
+                pe, be
+            ))),
+        }
     }
 }
 
 impl Journal for FileJournal {
     fn append(&mut self, record: &JournalRecord) -> Result<(), StorageError> {
-        let json_line = serde_json::to_string(record)?;
+        let env = JournalEnvelope::new(self.next_seq, record.clone())?;
+        let json_line = serde_json::to_string(&env)?;
+
         writeln!(self.file, "{}", json_line)?;
-        // Fsync after each record
         self.file.sync_all()?;
+
+        writeln!(self.backup_file, "{}", json_line)?;
+        self.backup_file.sync_all()?;
+
+        self.next_seq += 1;
         Ok(())
     }
 
     fn read_records(&self) -> Result<Vec<JournalRecord>, StorageError> {
-        let file = File::open(&self.file_path)?;
-        let reader = BufReader::new(file);
-        let mut records = Vec::new();
-        for line_res in reader.lines() {
-            let line = line_res?;
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let record: JournalRecord = serde_json::from_str(trimmed)
-                .map_err(|e| StorageError::CorruptJournal(format!("Line parse error: {}", e)))?;
-            records.push(record);
-        }
-        Ok(records)
+        let envs = Self::read_verified_pair(&self.file_path, &self.backup_path)?;
+        Ok(envs.into_iter().map(|e| e.record).collect())
     }
 
     fn clear(&mut self) -> Result<(), StorageError> {
@@ -379,6 +459,15 @@ impl Journal for FileJournal {
             .truncate(true)
             .open(&self.file_path)?;
         self.file.sync_all()?;
+
+        self.backup_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .truncate(true)
+            .open(&self.backup_path)?;
+        self.backup_file.sync_all()?;
+
+        self.next_seq = 0;
         Ok(())
     }
 }

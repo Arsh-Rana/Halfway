@@ -1,6 +1,7 @@
 pub mod error;
 pub mod fake;
 pub mod journal;
+pub mod probe;
 pub mod real;
 pub mod traits;
 
@@ -8,7 +9,12 @@ pub use error::StorageError;
 pub use fake::{
     CrashController, FakeJournal, FakeOutput, FakeSourceManager, FakeStorage, FakeWorld,
 };
-pub use journal::{JournalEntryMeta, JournalRecord, SourceFileInfo};
+pub use journal::{
+    parse_and_verify_lines, JournalEntryMeta, JournalEnvelope, JournalRecord, SourceFileInfo,
+};
+pub use probe::{
+    evaluate_probe_measurements, free_bytes_at, probe_space_saver_support, SpaceSaverProbeResult,
+};
 pub use real::{DirOutput, FileJournal, FileSourceManager, FileStorage};
 pub use traits::{Journal, Output, SourceManager, Storage};
 
@@ -70,5 +76,72 @@ mod tests {
             .write_file_atomic(Path::new("bad.txt"), data, crc + 1, None);
         assert!(matches!(bad_res, Err(StorageError::CrcMismatch { .. })));
         assert!(!world.output.file_exists(Path::new("bad.txt")));
+    }
+
+    #[test]
+    fn test_journal_checksum_and_redundant_backup_recovery() {
+        let mut world = FakeWorld::new(Vec::new(), None);
+        world.journal.append(&JournalRecord::BeginExtract).unwrap();
+        world
+            .journal
+            .append(&JournalRecord::ExtractDone {
+                entry_index: 0,
+                name: "a.txt".into(),
+                offset: 0,
+                truncated_to: 0,
+            })
+            .unwrap();
+
+        // Corrupt primary (torn line) -> backup copy cleanly recovers!
+        world.journal.truncate_primary_last_line();
+        let recs = world.journal.read_records().unwrap();
+        assert_eq!(recs.len(), 2);
+
+        // Now corrupt backup too -> both corrupted MUST return CorruptJournal error!
+        world.journal.corrupt_backup_last_line();
+        let err = world.journal.read_records();
+        assert!(matches!(err, Err(StorageError::CorruptJournal(_))));
+    }
+
+    #[test]
+    fn test_real_file_journal_self_healing_from_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let j_path = dir.path().join("archive.fold-journal");
+        let bak_path = FileJournal::backup_path_for(&j_path);
+
+        {
+            let mut j = FileJournal::open_or_create(&j_path).unwrap();
+            j.append(&JournalRecord::BeginExtract).unwrap();
+            j.append(&JournalRecord::Finished).unwrap();
+        }
+
+        // Corrupt primary on disk
+        std::fs::write(&j_path, "{corrupted_json\n").unwrap();
+
+        let j2 = FileJournal::open_or_create(&j_path).unwrap();
+        let recs = j2.read_records().unwrap();
+        assert_eq!(recs.len(), 2);
+        // Primary should also have self-healed from backup!
+        let primary_content = std::fs::read_to_string(&j_path).unwrap();
+        let backup_content = std::fs::read_to_string(&bak_path).unwrap();
+        assert_eq!(primary_content, backup_content);
+    }
+
+    #[test]
+    fn test_filesystem_space_saver_probe_and_cow_detection() {
+        // Real temp dir probe (normal NTFS / ext4 reclaims space on truncate)
+        let dir = tempfile::tempdir().unwrap();
+        let real_probe = probe_space_saver_support(dir.path()).unwrap();
+        assert!(
+            real_probe.supported,
+            "Expected probe to pass on local FS: {:?}",
+            real_probe
+        );
+
+        // Simulated CoW snapshot / non-reclaiming volume -> disabled!
+        let cow_probe =
+            evaluate_probe_measurements(100_000_000, 96_000_000, 96_000_000, 4 * 1024 * 1024);
+        assert!(!cow_probe.supported);
+        assert_eq!(cow_probe.bytes_reclaimed, 0);
     }
 }

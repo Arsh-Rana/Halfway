@@ -22,8 +22,8 @@ pub use formats::{
     detect_format, ArchiveFormat, FormatCapabilities, FormatHandler, SpaceFreeStrategy,
 };
 pub use modes::{
-    CompressSummary, DeletePolicy, DryRunReport, ExtractSummary, OperationMode, ProgressEvent,
-    RecoveryState,
+    enforce_probe_for_mode, CompressSummary, DeletePolicy, DryRunReport, ExtractSummary,
+    OperationMode, ProgressEvent, RecoveryState,
 };
 pub use safety::{
     check_zip_bomb, compute_crc32, compute_sha256, validate_entry_path, validate_entry_path_or_dir,
