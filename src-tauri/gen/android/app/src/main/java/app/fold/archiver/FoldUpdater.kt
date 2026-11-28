@@ -3,11 +3,6 @@ package app.fold.archiver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.provider.Settings
-import androidx.core.content.FileProvider
-import java.io.File
-import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -90,70 +85,13 @@ object FoldUpdater {
 
     @JvmStatic
     fun downloadAndInstallApk(context: Context, assetUrl: String, fileName: String): String {
-        val safeName = File(fileName).name
-        if (!safeName.endsWith(".apk", ignoreCase = true) || safeName != fileName) {
-            throw IllegalArgumentException("Invalid APK filename: $fileName")
+        if (!isTrustedHttpsUrl(assetUrl)) {
+            throw SecurityException("Refused untrusted update URL: $assetUrl")
         }
-
-        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-        val partFile = File(updatesDir, "$safeName.part")
-        val apkFile = File(updatesDir, safeName)
-        if (partFile.exists()) partFile.delete()
-
-        val conn = openFollowedConnection(assetUrl, null)
-        try {
-            conn.inputStream.use { input ->
-                FileOutputStream(partFile).use { fos ->
-                    val buf = ByteArray(32 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        fos.write(buf, 0, n)
-                    }
-                    fos.fd.sync()
-                }
-            }
-        } catch (t: Throwable) {
-            partFile.delete()
-            throw t
-        } finally {
-            conn.disconnect()
-        }
-
-        if (!partFile.exists() || partFile.length() == 0L) {
-            partFile.delete()
-            throw IllegalStateException("Downloaded APK file was empty")
-        }
-        if (apkFile.exists()) apkFile.delete()
-        if (!partFile.renameTo(apkFile)) {
-            partFile.delete()
-            throw IllegalStateException("Failed to finalize downloaded APK")
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            !context.packageManager.canRequestPackageInstalls()
-        ) {
-            val permIntent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${context.packageName}"),
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(permIntent)
-            return "NEEDS_PERMISSION: Allow 'Install unknown apps' for Halfway in Android Settings, then tap Install update again."
-        }
-
-        val apkUri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            apkFile,
-        )
-        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(apkUri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(assetUrl)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(installIntent)
-        return "Downloaded $safeName and opened Android package installer."
+        context.startActivity(browserIntent)
+        return "Opened $fileName download in your browser."
     }
 }
