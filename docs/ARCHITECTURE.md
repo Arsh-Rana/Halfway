@@ -15,18 +15,13 @@ fold/
 └─ docs/           # Architecture, design, formats, testing, roadmap
 ```
 
-## Component Diagram
+## System & State Diagrams
 
-```mermaid
-flowchart TD
-    UI["UI (Tauri 2 + React + TS)"] -->|commands / progress events| API["Tauri commands (thin)"]
-    API --> ENG["engine: state machine (extract, compress, safety, batch)"]
-    ENG --> ST["storage traits: Storage, Output, Journal, SourceManager"]
-    ST --> WIN["Real FS impl (Windows / Unix)"]
-    ST --> AND["Android SAF FD + ForegroundService (Kotlin)"]
-    ST --> FAKE["FakeWorld (crash injection tests)"]
-    ENG --> WRK["sandboxed worker process (external C/C++ formats)"]
-```
+![Fold System Architecture](diagrams/architecture.svg)
+
+![Extract and Compress Journal State Machine](diagrams/journal-state-machine.svg)
+
+![Crash Recovery Flow](diagrams/crash-recovery.svg)
 
 ## Core Trait Design (`crates/storage`)
 

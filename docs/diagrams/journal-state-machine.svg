@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" width="1200" height="500" role="img" aria-labelledby="jnl-title jnl-desc">
+  <title id="jnl-title">Fold Journal State Machine (Extract and Compress)</title>
+  <desc id="jnl-desc">Finite state transitions written to the CRC32-checked append-only journal for Space-saver reverse extract and verify-then-delete compress.</desc>
+  <style>
+    svg {
+      --paper: #faf8f4;
+      --paper-2: #ece9e1;
+      --ink: #1a1917;
+      --muted: #5a5750;
+      --soft: #68645c;
+      --rule: #d6d2c7;
+      --accent: #2754c4;
+      --accent-tint: #e5ecf9;
+      --safe: #167a3e;
+      --safe-tint: #e3f2e8;
+      background-color: var(--paper);
+      font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --paper: #141413;
+        --paper-2: #242320;
+        --ink: #efede8;
+        --muted: #a8a49c;
+        --soft: #8d887f;
+        --rule: #33312d;
+        --accent: #638ef0;
+        --accent-tint: #1a2334;
+        --safe: #34c76b;
+        --safe-tint: #18291e;
+      }
+    }
+    .band { fill: rgba(26, 25, 23, 0.02); stroke: var(--rule); stroke-width: 1; rx: 6px; }
+    @media (prefers-color-scheme: dark) {
+      .band { fill: rgba(239, 237, 232, 0.02); }
+    }
+    .state { fill: var(--paper); stroke: var(--rule); stroke-width: 1.2; rx: 6px; }
+    .state-focal { fill: var(--accent-tint); stroke: var(--accent); stroke-width: 1.5; rx: 6px; }
+    .state-done { fill: var(--safe-tint); stroke: var(--safe); stroke-width: 1.5; rx: 6px; }
+    .eyebrow { fill: var(--soft); font-family: "JetBrains Mono", "Consolas", ui-monospace, monospace; font-size: 10px; font-weight: 500; letter-spacing: 0.12em; }
+    .node-name { fill: var(--ink); font-size: 13px; font-weight: 600; }
+    .node-sub { fill: var(--muted); font-family: "JetBrains Mono", "Consolas", ui-monospace, monospace; font-size: 10.5px; }
+    .arrow { fill: none; stroke: var(--muted); stroke-width: 1.4; }
+    .arrow-accent { fill: none; stroke: var(--accent); stroke-width: 1.5; }
+    .label-mask { fill: var(--paper); }
+    .arrow-label { fill: var(--muted); font-family: "JetBrains Mono", "Consolas", ui-monospace, monospace; font-size: 10px; }
+    .title { fill: var(--ink); font-size: 18px; font-weight: 600; }
+    .subtitle { fill: var(--muted); font-size: 12px; }
+    .start-dot { fill: var(--ink); }
+    .end-outer { fill: none; stroke: var(--safe); stroke-width: 1.8; }
+    .end-inner { fill: var(--safe); }
+  </style>
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="var(--muted)" />
+    </marker>
+    <marker id="ah-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="var(--accent)" />
+    </marker>
+  </defs>
+
+  <rect width="1200" height="500" fill="var(--paper)" />
+  <text x="40" y="40" class="title">Journal State Machine</text>
+  <text x="40" y="58" class="subtitle">Every record carries (seq, crc32, payload) mirrored to .bak and fsynced before any destructive storage op</text>
+
+  <!-- Extract Lane -->
+  <rect x="40" y="78" width="1120" height="190" class="band" />
+  <rect x="56" y="71" width="210" height="14" class="label-mask" />
+  <text x="62" y="82" class="eyebrow">REVERSE EXTRACT (SPACE-SAVER)</text>
+
+  <circle cx="72" cy="176" r="6" class="start-dot" />
+  <line x1="78" y1="176" x2="122" y2="176" class="arrow" marker-end="url(#ah)" />
+
+  <line x1="306" y1="176" x2="386" y2="176" class="arrow" marker-end="url(#ah)" />
+  <rect x="314" y="154" width="66" height="14" class="label-mask" />
+  <text x="347" y="164" text-anchor="middle" class="arrow-label">probe ok</text>
+
+  <line x1="600" y1="176" x2="682" y2="176" class="arrow-accent" marker-end="url(#ah-accent)" />
+  <rect x="610" y="154" width="64" height="14" class="label-mask" />
+  <text x="642" y="164" text-anchor="middle" class="arrow-label">loop desc</text>
+
+  <!-- Self loop above ExtractDone -->
+  <path d="M 744,142 V 114 Q 744,106 752,106 H 832 Q 840,106 840,114 V 140" class="arrow-accent" marker-end="url(#ah-accent)" />
+  <rect x="706" y="96" width="174" height="14" class="label-mask" />
+  <text x="793" y="106" text-anchor="middle" class="arrow-label">verify CRC+SHA / truncate(offset)</text>
+
+  <line x1="904" y1="176" x2="984" y2="176" class="arrow" marker-end="url(#ah)" />
+  <rect x="910" y="154" width="68" height="14" class="label-mask" />
+  <text x="944" y="164" text-anchor="middle" class="arrow-label">all done</text>
+
+  <circle cx="1136" cy="176" r="8" class="end-outer" />
+  <circle cx="1136" cy="176" r="4.5" class="end-inner" />
+  <line x1="1110" y1="176" x2="1126" y2="176" class="arrow" marker-end="url(#ah)" />
+
+  <rect x="124" y="142" width="182" height="68" class="state" />
+  <text x="140" y="168" class="node-name">Fresh / Preflight</text>
+  <text x="140" y="187" class="node-sub">parse CD + SafetyPolicy</text>
+
+  <rect x="388" y="142" width="212" height="68" class="state" />
+  <text x="404" y="168" class="node-name">Header + BeginExtract</text>
+  <text x="404" y="187" class="node-sub">save length &amp; entries; fsync</text>
+
+  <rect x="684" y="142" width="220" height="68" class="state-focal" />
+  <text x="700" y="168" class="node-name">ExtractDone &amp; Truncate</text>
+  <text x="700" y="187" class="node-sub">.part-&gt;fsync-&gt;rename-&gt;log-&gt;trunc</text>
+
+  <rect x="986" y="142" width="124" height="68" class="state-done" />
+  <text x="1002" y="168" class="node-name">Finished</text>
+  <text x="1002" y="187" class="node-sub">archive = 0 B</text>
+
+  <!-- Compress Lane -->
+  <rect x="40" y="290" width="1120" height="190" class="band" />
+  <rect x="56" y="283" width="228" height="14" class="label-mask" />
+  <text x="62" y="294" class="eyebrow">VERIFY-THEN-DELETE COMPRESS</text>
+
+  <circle cx="72" cy="388" r="6" class="start-dot" />
+  <line x1="78" y1="388" x2="122" y2="388" class="arrow" marker-end="url(#ah)" />
+
+  <line x1="306" y1="388" x2="386" y2="388" class="arrow" marker-end="url(#ah)" />
+  <rect x="310" y="366" width="72" height="14" class="label-mask" />
+  <text x="346" y="376" text-anchor="middle" class="arrow-label">write plan</text>
+
+  <line x1="600" y1="388" x2="682" y2="388" class="arrow-accent" marker-end="url(#ah-accent)" />
+  <rect x="610" y="366" width="64" height="14" class="label-mask" />
+  <text x="642" y="376" text-anchor="middle" class="arrow-label">pack file</text>
+
+  <!-- Self loop above CompressPacked -->
+  <path d="M 744,354 V 326 Q 744,318 752,318 H 832 Q 840,318 840,326 V 352" class="arrow-accent" marker-end="url(#ah-accent)" />
+  <rect x="692" y="308" width="204" height="14" class="label-mask" />
+  <text x="794" y="318" text-anchor="middle" class="arrow-label">read-back CRC+SHA / delete source</text>
+
+  <line x1="904" y1="388" x2="984" y2="388" class="arrow" marker-end="url(#ah)" />
+  <rect x="908" y="366" width="72" height="14" class="label-mask" />
+  <text x="944" y="376" text-anchor="middle" class="arrow-label">write CD</text>
+
+  <circle cx="1136" cy="388" r="8" class="end-outer" />
+  <circle cx="1136" cy="388" r="4.5" class="end-inner" />
+  <line x1="1110" y1="388" x2="1126" y2="388" class="arrow" marker-end="url(#ah)" />
+
+  <rect x="124" y="354" width="182" height="68" class="state" />
+  <text x="140" y="380" class="node-name">Fresh / Source Scan</text>
+  <text x="140" y="399" class="node-sub">hash sources (CRC32 + SHA)</text>
+
+  <rect x="388" y="354" width="212" height="68" class="state" />
+  <text x="404" y="380" class="node-name">Header + BeginCompress</text>
+  <text x="404" y="399" class="node-sub">write SourceFileInfo; fsync</text>
+
+  <rect x="684" y="354" width="220" height="68" class="state-focal" />
+  <text x="700" y="380" class="node-name">CompressPacked</text>
+  <text x="700" y="399" class="node-sub">verify inside archive -&gt; delete</text>
+
+  <rect x="986" y="354" width="124" height="68" class="state-done" />
+  <text x="1002" y="380" class="node-name">Finished</text>
+  <text x="1002" y="399" class="node-sub">CD + EOCD fsync</text>
+</svg>
