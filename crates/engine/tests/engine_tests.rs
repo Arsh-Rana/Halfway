@@ -1178,3 +1178,183 @@ fn test_lag_window_rolls_back_bad_entry_without_truncating() {
     assert!(!world.output.file_exists(Path::new("e3.txt")));
     assert!(!world.output.file_exists(Path::new("e2.txt")));
 }
+
+#[test]
+fn test_reed_solomon_recovers_two_lost_shards() {
+    let payload = b"Reed-Solomon GF(2^8) parity test payload covering multiple blocks!".repeat(10);
+    let (shards, orig_len) = engine::split_into_shards(&payload, 4);
+    let rs = engine::ReedSolomon::new(4, 2).unwrap();
+    let parity = rs.encode_parity(&shards).unwrap();
+
+    // Lose data shard 1 and data shard 3, recover using data 0,2 + parity 0,1!
+    let mut damaged: Vec<Option<Vec<u8>>> = shards.into_iter().map(Some).collect();
+    damaged[1] = None;
+    damaged[3] = None;
+    for p in parity {
+        damaged.push(Some(p));
+    }
+
+    let recovered = rs.reconstruct_data(&damaged).unwrap();
+    let restored = engine::join_shards(&recovered, orig_len);
+    assert_eq!(restored, payload);
+}
+
+#[test]
+fn test_native_fold_format_zstd_seekable_encryption_and_rs_repair() {
+    // 300 KiB payload (> 256 KiB SEEKABLE_FRAME_CHUNK) -> produces 2 seekable zstd frames!
+    let big_data: Vec<u8> = (0..300_000).map(|i| ((i * 31) % 251) as u8).collect();
+    let small_data = b"Encrypted Fold entry #2!".to_vec();
+
+    let mut comp_world = FakeWorld::new(Vec::new(), None);
+    comp_world
+        .source_manager
+        .add_source("big.bin", big_data.clone());
+    comp_world
+        .source_manager
+        .add_source("note.txt", small_data.clone());
+
+    let comp_sum = engine::compress_fold(
+        &mut comp_world.storage,
+        &mut comp_world.source_manager,
+        &mut comp_world.journal,
+        OperationMode::SpaceSaver,
+        DeletePolicy::PermanentDelete,
+        3,
+        Some("hunter2-fold-secret"),
+        true,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(comp_sum.packed_count, 2);
+    assert!(!comp_world
+        .source_manager
+        .source_exists(Path::new("big.bin")));
+    assert!(!comp_world
+        .source_manager
+        .source_exists(Path::new("note.txt")));
+
+    let fold_bytes = comp_world.storage.get_data();
+    let probe_world = FakeWorld::new(fold_bytes.clone(), None);
+    assert_eq!(
+        detect_format(&probe_world.storage).unwrap(),
+        ArchiveFormat::Fold
+    );
+    let footer = engine::parse_fold_footer(&probe_world.storage).unwrap();
+    assert!(footer.encrypted);
+    assert!(footer.recovery.is_some());
+    assert_eq!(footer.entries[0].frames.len(), 2);
+
+    // Wrong password MUST be rejected before any destructive truncation!
+    let mut wrong_world = FakeWorld::new(fold_bytes.clone(), None);
+    let orig_len = wrong_world.storage.len().unwrap();
+    let err = engine::extract_fold(
+        &mut wrong_world.storage,
+        &mut wrong_world.output,
+        &mut wrong_world.journal,
+        OperationMode::SpaceSaver,
+        &SafetyPolicy::default(),
+        Some("wrong-pass"),
+        None,
+        None,
+    );
+    assert!(matches!(err, Err(EngineError::WrongPassword)));
+    assert_eq!(wrong_world.storage.len().unwrap(), orig_len);
+
+    // Simulate sector corruption inside the protected block region (flip bytes at offset 40..44)!
+    let mut corrupted_bytes = fold_bytes;
+    corrupted_bytes[40] ^= 0xFF;
+    corrupted_bytes[41] ^= 0x5A;
+
+    // Extract with SpaceSaver mode: Reed-Solomon auto-repairs the damaged shard and extracts intact!
+    let mut ext_world = FakeWorld::new(corrupted_bytes, None);
+    let ext_sum = engine::extract_fold(
+        &mut ext_world.storage,
+        &mut ext_world.output,
+        &mut ext_world.journal,
+        OperationMode::SpaceSaver,
+        &SafetyPolicy::default(),
+        Some("hunter2-fold-secret"),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(ext_sum.extracted_count, 2);
+    assert_eq!(ext_world.storage.len().unwrap(), 0);
+    assert_eq!(
+        ext_world.output.read_file(Path::new("big.bin")).unwrap(),
+        big_data
+    );
+    assert_eq!(
+        ext_world.output.read_file(Path::new("note.txt")).unwrap(),
+        small_data
+    );
+}
+
+#[test]
+fn test_nested_archive_preview_without_extracting() {
+    let inner_zip = make_test_zip(&[("inner/secret.txt", b"Deep nested text", true)]);
+    let outer_zip = make_test_zip(&[
+        ("top.txt", b"Top level", false),
+        ("nested.zip", &inner_zip, false),
+    ]);
+
+    let world = FakeWorld::new(outer_zip, None);
+    let nodes = engine::preview_archive_nested(&world.storage, 4).unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes[0].name, "top.txt");
+    assert!(nodes[0].children.is_empty());
+
+    assert_eq!(nodes[1].name, "nested.zip");
+    assert_eq!(nodes[1].format, Some(ArchiveFormat::Zip));
+    assert_eq!(nodes[1].children.len(), 1);
+    assert_eq!(nodes[1].children[0].name, "inner/secret.txt");
+    // Ensure nothing was extracted onto FakeOutput
+    assert!(world.output.list_files().is_empty());
+}
+
+#[test]
+fn test_plain_language_recovery_summary() {
+    let f1 = b"File one".to_vec();
+    let f2 = b"File two".to_vec();
+    let zip_bytes = make_test_zip(&[("keep_a.txt", &f1, false), ("keep_b.txt", &f2, false)]);
+
+    // Crash midway through extract after first entry finishes
+    let mut baseline = FakeWorld::new(zip_bytes.clone(), None);
+    extract_zip(
+        &mut baseline.storage,
+        &mut baseline.output,
+        &mut baseline.journal,
+        OperationMode::SpaceSaver,
+        &SafetyPolicy::default(),
+        None,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    let mid = (baseline.controller.total_ops() * 2) / 3;
+
+    let mut world = FakeWorld::new(zip_bytes, Some(mid));
+    let _ = extract_zip(
+        &mut world.storage,
+        &mut world.output,
+        &mut world.journal,
+        OperationMode::SpaceSaver,
+        &SafetyPolicy::default(),
+        None,
+        false,
+        None,
+        None,
+    );
+    let recovered = world.resume_after_crash(None);
+    let report = engine::describe_recovery_state(&recovered.journal).unwrap();
+    assert_eq!(report.direction, "extract");
+    assert_eq!(report.completed_items, vec!["keep_b.txt".to_string()]);
+    assert_eq!(report.remaining_items, vec!["keep_a.txt".to_string()]);
+    assert!(report.plain_language_summary.contains("keep_b.txt"));
+    assert!(report.plain_language_summary.contains("keep_a.txt"));
+    assert!(report
+        .plain_language_summary
+        .contains("safely extracted on disk"));
+}

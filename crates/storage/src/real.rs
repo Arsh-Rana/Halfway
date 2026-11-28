@@ -137,11 +137,47 @@ impl Storage for FileStorage {
 
 pub struct DirOutput {
     base_dir: PathBuf,
+    motw_zone_data: Option<Vec<u8>>,
+}
+
+#[cfg(target_os = "windows")]
+pub fn read_motw_stream(path: &Path) -> Option<Vec<u8>> {
+    let ads_path = format!("{}:Zone.Identifier", path.display());
+    fs::read(ads_path).ok()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn read_motw_stream(_path: &Path) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+pub fn write_motw_stream(path: &Path, zone_data: &[u8]) -> Result<(), StorageError> {
+    let ads_path = format!("{}:Zone.Identifier", path.display());
+    fs::write(ads_path, zone_data)?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn write_motw_stream(_path: &Path, _zone_data: &[u8]) -> Result<(), StorageError> {
+    Ok(())
 }
 
 impl DirOutput {
     pub fn new(base_dir: PathBuf) -> Self {
-        Self { base_dir }
+        Self {
+            base_dir,
+            motw_zone_data: None,
+        }
+    }
+
+    /// Creates a `DirOutput` that propagates Windows Mark-of-the-Web (`:Zone.Identifier` ADS)
+    /// from `archive_path` onto every extracted file.
+    pub fn with_motw_source(base_dir: PathBuf, archive_path: &Path) -> Self {
+        Self {
+            base_dir,
+            motw_zone_data: read_motw_stream(archive_path),
+        }
     }
 
     pub fn sanitize_rel_path(rel_path: &Path) -> Result<PathBuf, StorageError> {
@@ -260,6 +296,11 @@ impl Output for DirOutput {
 
         // Step 5: atomic rename
         fs::rename(&part_target, &full_target)?;
+
+        // Propagate Mark-of-the-Web (Zone.Identifier ADS) on Windows if archive carried it
+        if let Some(ref zone_data) = self.motw_zone_data {
+            let _ = write_motw_stream(&full_target, zone_data);
+        }
 
         // Fsync parent dir if on Unix
         #[cfg(unix)]

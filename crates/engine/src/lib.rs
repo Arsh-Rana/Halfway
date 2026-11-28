@@ -2,8 +2,11 @@ pub mod batch;
 pub mod compress;
 pub mod error;
 pub mod extract;
+pub mod fold_format;
 pub mod formats;
 pub mod modes;
+pub mod preview;
+pub mod reed_solomon;
 pub mod safety;
 pub mod tar_stream;
 pub mod zip;
@@ -15,16 +18,22 @@ pub use batch::{
 pub use compress::{compress_zip, resume_compress_zip};
 pub use error::EngineError;
 pub use extract::{
-    dry_run_extract, extract_zip, extract_zip_with_options, inspect_recovery_state,
-    resume_extract_zip, rewrite_remaining_central_directory, verify_only_extract,
+    describe_recovery_state, dry_run_extract, extract_zip, extract_zip_with_options,
+    inspect_recovery_state, resume_extract_zip, rewrite_remaining_central_directory,
+    verify_only_extract,
+};
+pub use fold_format::{
+    compress_fold, extract_fold, parse_fold_footer, repair_fold_archive, FoldEntryMeta, FoldFooter,
 };
 pub use formats::{
     detect_format, ArchiveFormat, FormatCapabilities, FormatHandler, SpaceFreeStrategy,
 };
 pub use modes::{
     enforce_probe_for_mode, format_human_bytes, CompressSummary, DeletePolicy, DryRunReport,
-    ExtractOptions, ExtractSummary, OperationMode, ProgressEvent, RecoveryState,
+    ExtractOptions, ExtractSummary, OperationMode, ProgressEvent, RecoveryReport, RecoveryState,
 };
+pub use preview::{preview_archive_nested, PreviewNode};
+pub use reed_solomon::{join_shards, split_into_shards, ReedSolomon};
 pub use safety::{
     check_zip_bomb, compute_crc32, compute_sha256, validate_entry_path, validate_entry_path_or_dir,
     SafetyPolicy,

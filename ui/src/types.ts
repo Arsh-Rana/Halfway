@@ -55,3 +55,12 @@ export type RecoveryState =
   | "Fresh"
   | "Finished"
   | { InProgress: { direction: string; completed: number; total: number } };
+
+export interface RecoveryReport {
+  state: RecoveryState;
+  direction: string;
+  completed_items: string[];
+  remaining_items: string[];
+  bytes_preserved: number;
+  plain_language_summary: string;
+}

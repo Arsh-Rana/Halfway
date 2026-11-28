@@ -16,7 +16,7 @@ import {
   XOctagon,
 } from "lucide-react";
 import { useFoldStore } from "./store";
-import { ArchiveOverview, OperationMode, ProgressEvent, RecoveryState } from "./types";
+import { ArchiveOverview, OperationMode, ProgressEvent, RecoveryReport } from "./types";
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
@@ -57,10 +57,10 @@ export default function App() {
         archivePath: store.archivePath,
       });
       store.setOverview(overview);
-      const rec = await invoke<RecoveryState>("check_recovery", {
+      const rec = await invoke<RecoveryReport>("check_recovery", {
         archivePath: store.archivePath,
       });
-      store.setRecoveryState(rec);
+      store.setRecoveryReport(rec);
       store.setStatusMessage(
         overview.dry_run
           ? `${overview.dry_run.preflight_summary} (${overview.format}, ${overview.entries.length} entries)`
@@ -144,7 +144,7 @@ export default function App() {
           archivePath: store.archivePath,
         });
       }
-      store.setRecoveryState("Finished");
+      store.setRecoveryReport(null);
       store.setStatusMessage("Recovery resumed and completed safely.");
     } catch (err) {
       store.setStatusMessage(`Resume failed: ${String(err)}`);
@@ -201,21 +201,20 @@ export default function App() {
         </button>
       </div>
 
-      {typeof store.recoveryState === "object" && "InProgress" in store.recoveryState && (
-        <div className="recovery-card">
-          <RotateCcw size={20} />
-          <div className="recovery-body">
-            <strong>Interrupted {store.recoveryState.InProgress.direction} job found</strong>
-            <span>
-              {store.recoveryState.InProgress.completed} / {store.recoveryState.InProgress.total}{" "}
-              entries completed before crash.
-            </span>
+      {store.recoveryReport &&
+        typeof store.recoveryReport.state === "object" &&
+        "InProgress" in store.recoveryReport.state && (
+          <div className="recovery-card">
+            <RotateCcw size={20} />
+            <div className="recovery-body">
+              <strong>Interrupted {store.recoveryReport.direction} job found</strong>
+              <span>{store.recoveryReport.plain_language_summary}</span>
+            </div>
+            <button className="btn primary" onClick={handleResume} disabled={store.isRunning}>
+              Resume Safely
+            </button>
           </div>
-          <button className="btn primary" onClick={handleResume} disabled={store.isRunning}>
-            Resume Safely
-          </button>
-        </div>
-      )}
+        )}
 
       <section className="card inputs-card">
         <div className="field">

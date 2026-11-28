@@ -6,7 +6,8 @@ Fold's core crates (`storage`, `engine`, `worker`, `fold-cli`) are dual-licensed
 
 All direct and transitive dependencies in `Cargo.lock` use permissive open-source licenses compatible with `MIT OR Apache-2.0`:
 
-- `crc32fast`, `sha2`, `flate2`, `tar`, `serde`, `serde_json`, `thiserror`: `MIT OR Apache-2.0`
+- `crc32fast`, `sha2`, `flate2`, `tar`, `serde`, `serde_json`, `thiserror`, `aes-gcm`, `pbkdf2`, `getrandom`: `MIT OR Apache-2.0`
+- `zstd` / `zstd-sys`: `MIT` / `BSD-3-Clause` (permissive)
 - `zlib-rs` / `miniz_oxide`: `Zlib` / `MIT OR Zlib OR Apache-2.0`
 - `proptest` (dev-dependency), `tempfile` (dev-dependency): `MIT OR Apache-2.0`
 - `unicode-ident`: `(MIT OR Apache-2.0) AND Unicode-3.0`

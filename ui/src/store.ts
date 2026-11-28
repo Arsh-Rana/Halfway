@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { ArchiveOverview, Direction, OperationMode, ProgressEvent, RecoveryState } from "./types";
+import { ArchiveOverview, Direction, OperationMode, ProgressEvent, RecoveryReport } from "./types";
 
 interface FoldStore {
   direction: Direction;
@@ -12,7 +12,7 @@ interface FoldStore {
   enableDedup: boolean;
   overview: ArchiveOverview | null;
   selectedIndices: Set<number>;
-  recoveryState: RecoveryState;
+  recoveryReport: RecoveryReport | null;
   progress: ProgressEvent | null;
   isRunning: boolean;
   statusMessage: string;
@@ -28,7 +28,7 @@ interface FoldStore {
   setEnableDedup: (v: boolean) => void;
   setOverview: (o: ArchiveOverview | null) => void;
   toggleEntry: (idx: number) => void;
-  setRecoveryState: (r: RecoveryState) => void;
+  setRecoveryReport: (r: RecoveryReport | null) => void;
   setProgress: (p: ProgressEvent | null) => void;
   setIsRunning: (b: boolean) => void;
   setStatusMessage: (s: string) => void;
@@ -46,7 +46,7 @@ export const useFoldStore = create<FoldStore>((set) => ({
   enableDedup: true,
   overview: null,
   selectedIndices: new Set<number>(),
-  recoveryState: "Fresh",
+  recoveryReport: null,
   progress: null,
   isRunning: false,
   statusMessage: "Drop an archive or folder to get started.",
@@ -72,7 +72,7 @@ export const useFoldStore = create<FoldStore>((set) => ({
       else next.add(idx);
       return { selectedIndices: next };
     }),
-  setRecoveryState: (recoveryState) => set({ recoveryState }),
+  setRecoveryReport: (recoveryReport) => set({ recoveryReport }),
   setProgress: (progress) => set({ progress }),
   setIsRunning: (isRunning) => set({ isRunning }),
   setStatusMessage: (statusMessage) => set({ statusMessage }),

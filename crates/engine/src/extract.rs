@@ -6,7 +6,7 @@ use storage::{Journal, JournalEntryMeta, JournalRecord, Output, Storage};
 use crate::error::EngineError;
 use crate::modes::{
     format_human_bytes, DryRunReport, ExtractOptions, ExtractSummary, OperationMode, ProgressEvent,
-    RecoveryState,
+    RecoveryReport, RecoveryState,
 };
 use crate::safety::{
     check_zip_bomb, compute_crc32, compute_sha256, is_directory_entry, validate_entry_path_or_dir,
@@ -56,6 +56,159 @@ pub fn inspect_recovery_state(journal: &dyn Journal) -> Result<RecoveryState, En
     } else {
         Ok(RecoveryState::Fresh)
     }
+}
+
+fn summarize_names(names: &[String]) -> String {
+    if names.is_empty() {
+        return "none".into();
+    }
+    if names.len() <= 3 {
+        names.join(", ")
+    } else {
+        format!(
+            "{}, {}, {} (+{} more)",
+            names[0],
+            names[1],
+            names[2],
+            names.len() - 3
+        )
+    }
+}
+
+/// Produces a human-readable summary explaining exactly which files were kept and what remains.
+pub fn describe_recovery_state(journal: &dyn Journal) -> Result<RecoveryReport, EngineError> {
+    let records = journal.read_records()?;
+    if records.is_empty() {
+        return Ok(RecoveryReport {
+            state: RecoveryState::Fresh,
+            direction: String::new(),
+            completed_items: Vec::new(),
+            remaining_items: Vec::new(),
+            bytes_preserved: 0,
+            plain_language_summary: "No interrupted job found.".into(),
+        });
+    }
+
+    let mut direction = String::new();
+    let mut extract_entries = Vec::new();
+    let mut compress_sources = Vec::new();
+    let mut done_indices = HashSet::new();
+    let mut packed_indices = HashSet::new();
+    let mut finished = false;
+
+    for r in records {
+        match r {
+            JournalRecord::ExtractHeader { entries, .. } => {
+                direction = "extract".to_string();
+                extract_entries = entries;
+            }
+            JournalRecord::ExtractDone { entry_index, .. } => {
+                done_indices.insert(entry_index);
+            }
+            JournalRecord::CompressHeader { sources } => {
+                direction = "compress".to_string();
+                compress_sources = sources;
+            }
+            JournalRecord::CompressPacked { file_index, .. } => {
+                packed_indices.insert(file_index);
+            }
+            JournalRecord::Finished => finished = true,
+            _ => {}
+        }
+    }
+
+    if finished {
+        return Ok(RecoveryReport {
+            state: RecoveryState::Finished,
+            direction: direction.clone(),
+            completed_items: Vec::new(),
+            remaining_items: Vec::new(),
+            bytes_preserved: 0,
+            plain_language_summary: format!(
+                "Previous {} job completed cleanly; all files verified.",
+                direction
+            ),
+        });
+    }
+
+    if direction == "extract" {
+        let mut completed_items = Vec::new();
+        let mut remaining_items = Vec::new();
+        let mut bytes_preserved = 0u64;
+        for e in &extract_entries {
+            if done_indices.contains(&e.index) {
+                completed_items.push(e.name.clone());
+                bytes_preserved = bytes_preserved.saturating_add(e.uncompressed_size);
+            } else {
+                remaining_items.push(e.name.clone());
+            }
+        }
+        let summary = format!(
+            "Interrupted extract: {} of {} file(s) ({}) are safely extracted on disk ({}). {} remaining file(s) ({}) are still intact inside the archive.",
+            completed_items.len(),
+            extract_entries.len(),
+            format_human_bytes(bytes_preserved),
+            summarize_names(&completed_items),
+            remaining_items.len(),
+            summarize_names(&remaining_items),
+        );
+        return Ok(RecoveryReport {
+            state: RecoveryState::InProgress {
+                direction: "extract".into(),
+                completed: completed_items.len(),
+                total: extract_entries.len(),
+            },
+            direction: "extract".into(),
+            completed_items,
+            remaining_items,
+            bytes_preserved,
+            plain_language_summary: summary,
+        });
+    }
+
+    if direction == "compress" {
+        let mut completed_items = Vec::new();
+        let mut remaining_items = Vec::new();
+        let mut bytes_preserved = 0u64;
+        for (idx, s) in compress_sources.iter().enumerate() {
+            if packed_indices.contains(&idx) {
+                completed_items.push(s.rel_path.clone());
+                bytes_preserved = bytes_preserved.saturating_add(s.size);
+            } else {
+                remaining_items.push(s.rel_path.clone());
+            }
+        }
+        let summary = format!(
+            "Interrupted compress: {} of {} file(s) ({}) are safely packed and verified inside the archive ({}). {} remaining source file(s) ({}) are still untouched on disk.",
+            completed_items.len(),
+            compress_sources.len(),
+            format_human_bytes(bytes_preserved),
+            summarize_names(&completed_items),
+            remaining_items.len(),
+            summarize_names(&remaining_items),
+        );
+        return Ok(RecoveryReport {
+            state: RecoveryState::InProgress {
+                direction: "compress".into(),
+                completed: completed_items.len(),
+                total: compress_sources.len(),
+            },
+            direction: "compress".into(),
+            completed_items,
+            remaining_items,
+            bytes_preserved,
+            plain_language_summary: summary,
+        });
+    }
+
+    Ok(RecoveryReport {
+        state: RecoveryState::Fresh,
+        direction: String::new(),
+        completed_items: Vec::new(),
+        remaining_items: Vec::new(),
+        bytes_preserved: 0,
+        plain_language_summary: "No interrupted job found.".into(),
+    })
 }
 
 pub fn dry_run_extract(

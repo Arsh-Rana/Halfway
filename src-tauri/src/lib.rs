@@ -5,10 +5,11 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 
 use engine::{
-    advise_operation_mode, compress_zip, detect_format, dry_run_extract, enforce_probe_for_mode,
-    extract_zip, inspect_recovery_state, parse_central_directory, resume_compress_zip,
-    resume_extract_zip, ArchiveFormat, CompressSummary, DeletePolicy, DryRunReport, ExtractSummary,
-    FormatCapabilities, OperationMode, ProgressEvent, RecoveryState, SafetyPolicy, StorageAdvice,
+    advise_operation_mode, compress_zip, describe_recovery_state, detect_format, dry_run_extract,
+    enforce_probe_for_mode, extract_zip, parse_central_directory, preview_archive_nested,
+    resume_compress_zip, resume_extract_zip, ArchiveFormat, CompressSummary, DeletePolicy,
+    DryRunReport, ExtractSummary, FormatCapabilities, OperationMode, PreviewNode, ProgressEvent,
+    RecoveryReport, RecoveryState, SafetyPolicy, StorageAdvice,
 };
 use storage::{
     probe_space_saver_support, DirOutput, FileJournal, FileSourceManager, FileStorage,
@@ -22,6 +23,7 @@ pub struct ArchiveOverview {
     pub format: ArchiveFormat,
     pub capabilities: FormatCapabilities,
     pub entries: Vec<JournalEntryMeta>,
+    pub nested_preview: Vec<PreviewNode>,
     pub dry_run: Option<DryRunReport>,
 }
 
@@ -31,6 +33,7 @@ pub fn inspect_archive(archive_path: String) -> Result<ArchiveOverview, String> 
     let storage = FileStorage::open(&p).map_err(|e| e.to_string())?;
     let format = detect_format(&storage).map_err(|e| e.to_string())?;
     let capabilities = format.capabilities();
+    let nested_preview = preview_archive_nested(&storage, 3).unwrap_or_default();
 
     let (entries, dry_run) = if format == ArchiveFormat::Zip {
         let ents = parse_central_directory(&storage).map_err(|e| e.to_string())?;
@@ -44,18 +47,26 @@ pub fn inspect_archive(archive_path: String) -> Result<ArchiveOverview, String> 
         format,
         capabilities,
         entries,
+        nested_preview,
         dry_run,
     })
 }
 
 #[tauri::command]
-pub fn check_recovery(archive_path: String) -> Result<RecoveryState, String> {
+pub fn check_recovery(archive_path: String) -> Result<RecoveryReport, String> {
     let journal_path = PathBuf::from(&archive_path).with_extension("fold-journal");
     if !journal_path.exists() {
-        return Ok(RecoveryState::Fresh);
+        return Ok(RecoveryReport {
+            state: RecoveryState::Fresh,
+            direction: String::new(),
+            completed_items: Vec::new(),
+            remaining_items: Vec::new(),
+            bytes_preserved: 0,
+            plain_language_summary: "No interrupted job found.".into(),
+        });
     }
     let journal = FileJournal::open_or_create(&journal_path).map_err(|e| e.to_string())?;
-    inspect_recovery_state(&journal).map_err(|e| e.to_string())
+    describe_recovery_state(&journal).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -94,7 +105,7 @@ pub fn run_extract(
     let journal_path = p.with_extension("fold-journal");
 
     let mut storage = FileStorage::open(&p).map_err(|e| e.to_string())?;
-    let mut output = DirOutput::new(PathBuf::from(&dest_dir));
+    let mut output = DirOutput::with_motw_source(PathBuf::from(&dest_dir), &p);
     let mut journal = FileJournal::open_or_create(&journal_path).map_err(|e| e.to_string())?;
     let sel_set: Option<HashSet<usize>> = selected_indices.map(|v| v.into_iter().collect());
 
@@ -175,7 +186,7 @@ pub fn run_resume_extract(
     let journal_path = p.with_extension("fold-journal");
 
     let mut storage = FileStorage::open(&p).map_err(|e| e.to_string())?;
-    let mut output = DirOutput::new(PathBuf::from(&dest_dir));
+    let mut output = DirOutput::with_motw_source(PathBuf::from(&dest_dir), &p);
     let mut journal = FileJournal::open_or_create(&journal_path).map_err(|e| e.to_string())?;
 
     let mut emit_progress = |ev: ProgressEvent| {
