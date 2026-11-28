@@ -112,3 +112,17 @@ export interface RecoveryReport {
   bytes_preserved: number;
   plain_language_summary: string;
 }
+
+export interface StartupRecoveryInfo {
+  archive_path: string;
+  archive_name: string;
+  target_dir: string;
+  journal_path: string;
+  direction: string;
+  completed_count: number;
+  remaining_count: number;
+  bytes_freed: number;
+  last_record_epoch_ms: number | null;
+  last_record_seq: number | null;
+  report: RecoveryReport;
+}

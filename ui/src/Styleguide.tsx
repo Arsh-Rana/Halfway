@@ -23,6 +23,7 @@ import {
   ModeSegmentedControl,
   Mono,
   ProgressBar,
+  ResumeCard,
   SpaceBar,
   detectMagicFromBytes,
 } from "./components";
@@ -33,6 +34,7 @@ import {
   OperationMode,
   ProgressEvent,
   SpaceSaverProbeResult,
+  StartupRecoveryInfo,
 } from "./types";
 import { useFoldStore } from "./store";
 
@@ -130,7 +132,31 @@ export default function Styleguide() {
   const [sgMode, setSgMode] = useState<OperationMode>("Safe");
   const [simulateCow, setSimulateCow] = useState<boolean>(false);
   const [sgDropped, setSgDropped] = useState<DroppedItemInfo[]>([]);
+  const [resumeSlideKey, setResumeSlideKey] = useState<number>(1);
+  const [resumeActionMsg, setResumeActionMsg] = useState<string>("Idle");
   const sgListRef = useRef<HTMLDivElement>(null);
+
+  const mockStartupRecovery: StartupRecoveryInfo = {
+    archive_path: "D:\\archives\\dataset-2026.zip",
+    archive_name: "dataset-2026.zip",
+    target_dir: "D:\\extracted\\dataset-2026",
+    journal_path: "D:\\archives\\dataset-2026.fold-journal",
+    direction: "extract",
+    completed_count: 812,
+    remaining_count: 392,
+    bytes_freed: Math.round(2.4 * 1024 * 1024 * 1024),
+    last_record_epoch_ms: Date.UTC(2026, 10, 28, 16, 45, 12),
+    last_record_seq: 814,
+    report: {
+      state: { InProgress: { direction: "extract", completed: 812, total: 1204 } },
+      direction: "extract",
+      completed_items: ["assets/pack-01.pak", "assets/textures-hd.bin"],
+      remaining_items: ["audio/dialogue.ogg", "bin/fold-core.dll"],
+      bytes_preserved: Math.round(6.1 * 1024 * 1024 * 1024),
+      plain_language_summary:
+        "Interrupted extract: 812 of 1,204 file(s) (6.10 GB) are safely extracted on disk. 392 remaining file(s) are still intact inside the archive.",
+    },
+  };
 
   async function handleStyleguideDrop(files: FileList) {
     const next: DroppedItemInfo[] = [];
@@ -473,6 +499,25 @@ export default function Styleguide() {
           <Mono muted>Hover "Journal" dot to inspect last fsynced sequence</Mono>
           <JournalIndicator lastRecord={sgJournalSeq} pulseKey={sgPulseKey} />
         </footer>
+      </Card>
+
+      <Card
+        title="ResumeCard (Startup Recovery)"
+        headerRight={
+          <div className="row">
+            <Mono muted>{resumeActionMsg}</Mono>
+            <Button size="sm" onClick={() => setResumeSlideKey((k) => k + 1)}>
+              Replay Slide-in
+            </Button>
+          </div>
+        }
+      >
+        <ResumeCard
+          key={resumeSlideKey}
+          recovery={mockStartupRecovery}
+          onResume={() => setResumeActionMsg("Resume triggered")}
+          onStopAndKeep={() => setResumeActionMsg("Stopped & kept 812 files")}
+        />
       </Card>
 
       <Card

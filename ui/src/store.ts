@@ -10,6 +10,7 @@ import {
   ProgressEvent,
   RecoveryReport,
   SpaceSaverProbeResult,
+  StartupRecoveryInfo,
 } from "./types";
 
 interface FoldStore {
@@ -30,6 +31,7 @@ interface FoldStore {
   journalSeq: number | null;
   journalPulseKey: number;
   recoveryReport: RecoveryReport | null;
+  startupRecovery: StartupRecoveryInfo | null;
   progress: ProgressEvent | null;
   isRunning: boolean;
   statusMessage: string;
@@ -49,6 +51,7 @@ interface FoldStore {
   toggleEntry: (idx: number) => void;
   resetFileStatuses: () => void;
   setRecoveryReport: (r: RecoveryReport | null) => void;
+  setStartupRecovery: (r: StartupRecoveryInfo | null) => void;
   setProgress: (p: ProgressEvent | null) => void;
   setIsRunning: (b: boolean) => void;
   setStatusMessage: (s: string) => void;
@@ -72,6 +75,7 @@ export const useFoldStore = create<FoldStore>((set) => ({
   journalSeq: null,
   journalPulseKey: 0,
   recoveryReport: null,
+  startupRecovery: null,
   progress: null,
   isRunning: false,
   statusMessage: "Drop an archive or folder to get started.",
@@ -155,6 +159,7 @@ export const useFoldStore = create<FoldStore>((set) => ({
     }),
   resetFileStatuses: () => set({ fileStatuses: {} }),
   setRecoveryReport: (recoveryReport) => set({ recoveryReport }),
+  setStartupRecovery: (startupRecovery) => set({ startupRecovery }),
   setProgress: (progress) =>
     set((s) => {
       if (!progress) {

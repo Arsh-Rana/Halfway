@@ -1448,3 +1448,51 @@ fn test_per_file_status_transitions_and_crc_failure_reason() {
         reason
     );
 }
+
+#[test]
+fn test_finalize_partial_extract_keeps_done_and_rewrites_valid_zip() {
+    let f1 = b"First entry remains in zip".to_vec();
+    let f2 = b"Second entry stays extracted on disk".to_vec();
+    let zip_bytes = make_test_zip(&[("first.txt", &f1, false), ("second.txt", &f2, false)]);
+
+    let mut baseline = FakeWorld::new(zip_bytes.clone(), None);
+    extract_zip(
+        &mut baseline.storage,
+        &mut baseline.output,
+        &mut baseline.journal,
+        OperationMode::SpaceSaver,
+        &SafetyPolicy::default(),
+        None,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    let mid = (baseline.controller.total_ops() * 2) / 3;
+
+    let mut crashed = FakeWorld::new(zip_bytes, Some(mid));
+    let _ = extract_zip(
+        &mut crashed.storage,
+        &mut crashed.output,
+        &mut crashed.journal,
+        OperationMode::SpaceSaver,
+        &SafetyPolicy::default(),
+        None,
+        false,
+        None,
+        None,
+    );
+    let mut recovered = crashed.resume_after_crash(None);
+    let kept =
+        engine::finalize_partial_extract(&mut recovered.storage, &mut recovered.journal).unwrap();
+    assert_eq!(kept, 1);
+    assert!(recovered.output.file_exists(Path::new("second.txt")));
+
+    let remaining = parse_central_directory(&recovered.storage).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].name, "first.txt");
+    assert_eq!(
+        engine::inspect_recovery_state(&recovered.journal).unwrap(),
+        engine::RecoveryState::Finished
+    );
+}

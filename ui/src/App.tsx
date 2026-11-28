@@ -8,7 +8,6 @@ import {
   FolderOutput,
   Moon,
   Play,
-  RotateCcw,
   Sun,
   X,
 } from "lucide-react";
@@ -23,6 +22,7 @@ import {
   ModeSegmentedControl,
   Mono,
   ProgressBar,
+  ResumeCard,
   SpaceBar,
   detectMagicFromBytes,
 } from "./components";
@@ -34,6 +34,7 @@ import {
   ProgressEvent,
   RecoveryReport,
   SpaceSaverProbeResult,
+  StartupRecoveryInfo,
 } from "./types";
 
 function formatBytes(bytes: number): string {
@@ -98,6 +99,18 @@ export default function App() {
       // Ignore outside Tauri runtime
     }
 
+    try {
+      invoke<StartupRecoveryInfo | null>("check_startup_recovery")
+        .then((info) => {
+          if (info) {
+            store.setStartupRecovery(info);
+          }
+        })
+        .catch(() => {});
+    } catch {
+      // Ignore outside Tauri runtime
+    }
+
     return () => {
       unlistenProgress?.();
       unlistenDragDrop?.();
@@ -111,6 +124,11 @@ export default function App() {
         archivePath: store.archivePath,
       });
       store.setOverview(overview);
+      const startupRec = await invoke<StartupRecoveryInfo | null>("get_recovery_info", {
+        archivePath: store.archivePath,
+        targetDir: store.destDir,
+      }).catch(() => null);
+      store.setStartupRecovery(startupRec);
       const rec = await invoke<RecoveryReport>("check_recovery", {
         archivePath: store.archivePath,
       });
@@ -192,24 +210,49 @@ export default function App() {
   }
 
   async function handleResume() {
+    const rec = store.startupRecovery;
+    const archivePath = rec?.archive_path || store.archivePath;
+    const targetDir = rec?.target_dir || (store.direction === "extract" ? store.destDir : store.sourceDir);
+    const direction = rec?.direction || store.direction;
+
     store.setIsRunning(true);
     store.resetFileStatuses();
     try {
-      if (store.direction === "extract") {
+      if (direction === "extract") {
         await invoke("run_resume_extract", {
-          archivePath: store.archivePath,
-          destDir: store.destDir,
+          archivePath,
+          destDir: targetDir,
         });
       } else {
         await invoke("run_resume_compress", {
-          sourceDir: store.sourceDir,
-          archivePath: store.archivePath,
+          sourceDir: targetDir,
+          archivePath,
         });
       }
+      store.setStartupRecovery(null);
       store.setRecoveryReport(null);
       store.setStatusMessage("Resumed and completed.");
     } catch (err) {
       store.setStatusMessage(`Resume failed: ${String(err)}`);
+    } finally {
+      store.setIsRunning(false);
+    }
+  }
+
+  async function handleStopAndKeep() {
+    const rec = store.startupRecovery;
+    const archivePath = rec?.archive_path || store.archivePath;
+    if (!archivePath) return;
+    store.setIsRunning(true);
+    try {
+      const kept = await invoke<number>("stop_and_keep_done", { archivePath });
+      store.setStartupRecovery(null);
+      store.setRecoveryReport(null);
+      store.setStatusMessage(
+        `Stopped cleanly. Kept ${kept} verified file(s); remaining entries intact.`
+      );
+    } catch (err) {
+      store.setStatusMessage(`Stop failed: ${String(err)}`);
     } finally {
       store.setIsRunning(false);
     }
@@ -228,6 +271,11 @@ export default function App() {
       store.setDropInspection(inspection);
       const firstArchive = inspection.items.find((i) => i.accepted && i.kind === "archive");
       if (firstArchive) {
+        const startupRec = await invoke<StartupRecoveryInfo | null>("get_recovery_info", {
+          archivePath: firstArchive.path,
+          targetDir: store.destDir,
+        }).catch(() => null);
+        store.setStartupRecovery(startupRec);
         const rec = await invoke<RecoveryReport>("check_recovery", {
           archivePath: firstArchive.path,
         }).catch(() => null);
@@ -393,28 +441,14 @@ export default function App() {
         </div>
       </header>
 
-      {store.recoveryReport &&
-        typeof store.recoveryReport.state === "object" &&
-        "InProgress" in store.recoveryReport.state && (
-          <Card
-            tone="caution"
-            compact
-            title={`Interrupted ${store.recoveryReport.direction} job`}
-            headerRight={
-              <Button
-                size="sm"
-                variant="caution"
-                onClick={handleResume}
-                disabled={store.isRunning}
-                icon={<RotateCcw size={16} strokeWidth={1.5} />}
-              >
-                Resume
-              </Button>
-            }
-          >
-            <span className="body-sm">{store.recoveryReport.plain_language_summary}</span>
-          </Card>
-        )}
+      {store.startupRecovery && (
+        <ResumeCard
+          recovery={store.startupRecovery}
+          disabled={store.isRunning}
+          onResume={() => void handleResume()}
+          onStopAndKeep={() => void handleStopAndKeep()}
+        />
+      )}
 
       {isEmptyState ? (
         <DropZone

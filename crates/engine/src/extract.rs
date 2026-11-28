@@ -1041,6 +1041,38 @@ fn run_extract_loop(
     })
 }
 
+/// Finalizes an interrupted extraction by rebuilding a valid ZIP Central Directory for
+/// un-extracted entries and marking the journal `Finished` so extracted files are kept.
+pub fn finalize_partial_extract(
+    storage: &mut dyn Storage,
+    journal: &mut dyn Journal,
+) -> Result<usize, EngineError> {
+    let records = journal.read_records()?;
+    let mut entries = Vec::new();
+    let mut done_set = HashSet::new();
+    let mut finished = false;
+
+    for r in records {
+        match r {
+            JournalRecord::ExtractHeader { entries: ents, .. } => entries = ents,
+            JournalRecord::ExtractDone { entry_index, .. } => {
+                done_set.insert(entry_index);
+            }
+            JournalRecord::Finished => finished = true,
+            _ => {}
+        }
+    }
+
+    if entries.is_empty() {
+        return Err(EngineError::NoJournal);
+    }
+    if !finished {
+        rewrite_remaining_central_directory(storage, &entries, &done_set)?;
+        journal.append(&JournalRecord::Finished)?;
+    }
+    Ok(done_set.len())
+}
+
 /// Rewrites a valid ZIP Central Directory + EOCD at the end of remaining non-extracted entries.
 pub fn rewrite_remaining_central_directory(
     storage: &mut dyn Storage,

@@ -10,6 +10,8 @@ export { Mono } from "./Mono";
 export type { MonoProps } from "./Mono";
 export { ProgressBar } from "./ProgressBar";
 export type { ProgressBarProps, ProgressTone } from "./ProgressBar";
+export { ResumeCard } from "./ResumeCard";
+export type { ResumeCardProps } from "./ResumeCard";
 export { FileStatusGlyph } from "./FileStatusGlyph";
 export type { FileStatusGlyphProps } from "./FileStatusGlyph";
 export { HoldToConfirmButton } from "./HoldToConfirmButton";

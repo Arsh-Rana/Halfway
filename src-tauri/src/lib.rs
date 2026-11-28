@@ -2,19 +2,19 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use engine::{
     advise_operation_mode, compress_zip, describe_recovery_state, detect_format, dry_run_extract,
-    enforce_probe_for_mode, extract_zip_with_options, parse_central_directory,
-    preview_archive_nested, resume_compress_zip, resume_extract_zip, ArchiveFormat,
-    CompressSummary, DeletePolicy, DryRunReport, ExtractOptions, ExtractSummary,
-    FormatCapabilities, OperationMode, PreviewNode, ProgressEvent, RecoveryReport, RecoveryState,
-    SafetyPolicy, StorageAdvice,
+    enforce_probe_for_mode, extract_zip_with_options, finalize_partial_compress,
+    finalize_partial_extract, parse_central_directory, preview_archive_nested, resume_compress_zip,
+    resume_extract_zip, ArchiveFormat, CompressSummary, DeletePolicy, DryRunReport, ExtractOptions,
+    ExtractSummary, FormatCapabilities, OperationMode, PreviewNode, ProgressEvent, RecoveryReport,
+    RecoveryState, SafetyPolicy, StorageAdvice,
 };
 use storage::{
-    probe_space_saver_support, DirOutput, FileJournal, FileSourceManager, FileStorage,
-    JournalEntryMeta, SpaceSaverProbeResult,
+    probe_space_saver_support, DirOutput, FileJournal, FileSourceManager, FileStorage, Journal,
+    JournalEntryMeta, JournalRecord, SpaceSaverProbeResult,
 };
 
 pub struct CancelState(pub Arc<AtomicBool>);
@@ -344,6 +344,184 @@ pub fn inspect_archive(archive_path: String) -> Result<ArchiveOverview, String> 
     })
 }
 
+#[derive(serde::Serialize)]
+pub struct StartupRecoveryInfo {
+    pub archive_path: String,
+    pub archive_name: String,
+    pub target_dir: String,
+    pub journal_path: String,
+    pub direction: String,
+    pub completed_count: usize,
+    pub remaining_count: usize,
+    pub bytes_freed: u64,
+    pub last_record_epoch_ms: Option<u64>,
+    pub last_record_seq: Option<u64>,
+    pub report: RecoveryReport,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ActiveJobPointer {
+    archive_path: String,
+    target_dir: String,
+    direction: String,
+}
+
+fn active_job_pointer_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_local_data_dir()
+        .ok()
+        .map(|d| d.join("active-job.json"))
+}
+
+fn save_active_job(app: &AppHandle, archive_path: &str, target_dir: &str, direction: &str) {
+    if let Some(path) = active_job_pointer_path(app) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let ptr = ActiveJobPointer {
+            archive_path: archive_path.to_string(),
+            target_dir: target_dir.to_string(),
+            direction: direction.to_string(),
+        };
+        if let Ok(json) = serde_json::to_vec(&ptr) {
+            let _ = std::fs::write(path, json);
+        }
+    }
+}
+
+fn clear_active_job(app: &AppHandle) {
+    if let Some(path) = active_job_pointer_path(app) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn build_startup_recovery(
+    archive_path: &str,
+    target_dir: &str,
+) -> Result<Option<StartupRecoveryInfo>, String> {
+    let p = PathBuf::from(archive_path);
+    let journal_path = p.with_extension("fold-journal");
+    if !journal_path.exists() {
+        return Ok(None);
+    }
+
+    let journal = FileJournal::open_or_create(&journal_path).map_err(|e| e.to_string())?;
+    let report = describe_recovery_state(&journal).map_err(|e| e.to_string())?;
+    let (direction, completed_count, total) = match &report.state {
+        RecoveryState::InProgress {
+            direction,
+            completed,
+            total,
+        } => (direction.clone(), *completed, *total),
+        _ => return Ok(None),
+    };
+
+    let mut original_archive_len = 0u64;
+    if let Ok(records) = journal.read_records() {
+        for r in records {
+            if let JournalRecord::ExtractHeader {
+                original_archive_len: orig,
+                ..
+            } = r
+            {
+                original_archive_len = orig;
+                break;
+            }
+        }
+    }
+
+    let bytes_freed = if direction == "extract" {
+        let cur_len = std::fs::metadata(&p)
+            .map(|m| m.len())
+            .unwrap_or(original_archive_len);
+        original_archive_len.saturating_sub(cur_len)
+    } else {
+        report.bytes_preserved
+    };
+
+    let last_record_epoch_ms = std::fs::metadata(&journal_path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64);
+
+    let archive_name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| archive_path.to_string());
+
+    Ok(Some(StartupRecoveryInfo {
+        archive_path: archive_path.to_string(),
+        archive_name,
+        target_dir: target_dir.to_string(),
+        journal_path: journal_path.to_string_lossy().to_string(),
+        direction,
+        completed_count,
+        remaining_count: total.saturating_sub(completed_count),
+        bytes_freed,
+        last_record_epoch_ms,
+        last_record_seq: journal.last_synced_record(),
+        report,
+    }))
+}
+
+#[tauri::command]
+pub fn check_startup_recovery(app: AppHandle) -> Result<Option<StartupRecoveryInfo>, String> {
+    let Some(ptr_path) = active_job_pointer_path(&app) else {
+        return Ok(None);
+    };
+    if !ptr_path.exists() {
+        return Ok(None);
+    }
+    let data = match std::fs::read(&ptr_path) {
+        Ok(d) => d,
+        Err(_) => return Ok(None),
+    };
+    let ptr: ActiveJobPointer = match serde_json::from_slice(&data) {
+        Ok(p) => p,
+        Err(_) => {
+            clear_active_job(&app);
+            return Ok(None);
+        }
+    };
+    let res = build_startup_recovery(&ptr.archive_path, &ptr.target_dir)?;
+    if res.is_none() {
+        clear_active_job(&app);
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn get_recovery_info(
+    archive_path: String,
+    target_dir: String,
+) -> Result<Option<StartupRecoveryInfo>, String> {
+    build_startup_recovery(&archive_path, &target_dir)
+}
+
+#[tauri::command]
+pub fn stop_and_keep_done(app: AppHandle, archive_path: String) -> Result<usize, String> {
+    let p = PathBuf::from(&archive_path);
+    let journal_path = p.with_extension("fold-journal");
+    if !journal_path.exists() {
+        clear_active_job(&app);
+        return Ok(0);
+    }
+
+    let mut journal = FileJournal::open_or_create(&journal_path).map_err(|e| e.to_string())?;
+    let report = describe_recovery_state(&journal).map_err(|e| e.to_string())?;
+    let mut storage = FileStorage::open(&p).map_err(|e| e.to_string())?;
+
+    let kept = if report.direction == "compress" {
+        finalize_partial_compress(&mut storage, &mut journal).map_err(|e| e.to_string())?
+    } else {
+        finalize_partial_extract(&mut storage, &mut journal).map_err(|e| e.to_string())?
+    };
+
+    clear_active_job(&app);
+    Ok(kept)
+}
+
 #[tauri::command]
 pub fn check_recovery(archive_path: String) -> Result<RecoveryReport, String> {
     let journal_path = PathBuf::from(&archive_path).with_extension("fold-journal");
@@ -419,7 +597,8 @@ pub fn run_extract(
         ..Default::default()
     };
 
-    extract_zip_with_options(
+    save_active_job(&app, &archive_path, &dest_dir, "extract");
+    let summary = extract_zip_with_options(
         &mut storage,
         &mut output,
         &mut journal,
@@ -428,7 +607,11 @@ pub fn run_extract(
         Some(&cancel_state.0),
         Some(&mut emit_progress),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    if !summary.cancelled {
+        clear_active_job(&app);
+    }
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -467,7 +650,8 @@ pub fn run_compress(
         let _ = app.emit("fold://progress", ev);
     };
 
-    compress_zip(
+    save_active_job(&app, &archive_path, &source_dir, "compress");
+    let summary = compress_zip(
         &mut storage,
         &mut sources,
         &mut journal,
@@ -477,7 +661,11 @@ pub fn run_compress(
         Some(&cancel_state.0),
         Some(&mut emit_progress),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    if !summary.cancelled {
+        clear_active_job(&app);
+    }
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -501,7 +689,8 @@ pub fn run_resume_extract(
         let _ = app.emit("fold://progress", ev);
     };
 
-    resume_extract_zip(
+    save_active_job(&app, &archive_path, &dest_dir, "extract");
+    let summary = resume_extract_zip(
         &mut storage,
         &mut output,
         &mut journal,
@@ -511,7 +700,11 @@ pub fn run_resume_extract(
         Some(&cancel_state.0),
         Some(&mut emit_progress),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    if !summary.cancelled {
+        clear_active_job(&app);
+    }
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -535,7 +728,8 @@ pub fn run_resume_compress(
         let _ = app.emit("fold://progress", ev);
     };
 
-    resume_compress_zip(
+    save_active_job(&app, &archive_path, &source_dir, "compress");
+    let summary = resume_compress_zip(
         &mut storage,
         &mut sources,
         &mut journal,
@@ -545,7 +739,11 @@ pub fn run_resume_compress(
         Some(&cancel_state.0),
         Some(&mut emit_progress),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    if !summary.cancelled {
+        clear_active_job(&app);
+    }
+    Ok(summary)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -557,6 +755,9 @@ pub fn run() {
             inspect_dropped_paths,
             probe_space_saver,
             check_recovery,
+            check_startup_recovery,
+            get_recovery_info,
+            stop_and_keep_done,
             advise_mode,
             cancel_current_job,
             run_extract,

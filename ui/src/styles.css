@@ -798,6 +798,51 @@ body {
   background-color: var(--bg-canvas);
 }
 
+/* Resume Card (slide in once from top over 200ms) */
+.fold-resume-card {
+  animation: fold-slide-down 200ms var(--ease-out) 1;
+}
+
+@keyframes fold-slide-down {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.fold-resume-card__summary {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+
+.fold-resume-card__facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--space-2);
+}
+
+.fold-resume-card__fact {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.fold-resume-card__details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid var(--caution-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-canvas);
+}
+
 /* Styleguide Layout */
 .sg-grid {
   display: grid;
