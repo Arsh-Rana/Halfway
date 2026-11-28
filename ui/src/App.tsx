@@ -1,6 +1,7 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Archive,
@@ -15,6 +16,7 @@ import {
   Badge,
   Button,
   Card,
+  DropZone,
   FileStatusGlyph,
   HoldToConfirmButton,
   JournalIndicator,
@@ -22,9 +24,17 @@ import {
   Mono,
   ProgressBar,
   SpaceBar,
+  detectMagicFromBytes,
 } from "./components";
 import { useFoldStore } from "./store";
-import { ArchiveOverview, ProgressEvent, RecoveryReport, SpaceSaverProbeResult } from "./types";
+import {
+  ArchiveOverview,
+  DropInspectionResult,
+  DroppedItemInfo,
+  ProgressEvent,
+  RecoveryReport,
+  SpaceSaverProbeResult,
+} from "./types";
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
@@ -35,6 +45,7 @@ function formatBytes(bytes: number): string {
 
 export default function App() {
   const store = useFoldStore();
+  const [nativeDragOver, setNativeDragOver] = useState(false);
   const listParentRef = useRef<HTMLDivElement>(null);
 
   const entries = store.overview?.entries ?? [];
@@ -50,11 +61,46 @@ export default function App() {
   }, [store.theme]);
 
   useEffect(() => {
-    const unlistenPromise = listen<ProgressEvent>("fold://progress", (event) => {
-      store.setProgress(event.payload);
-    });
+    let unlistenProgress: (() => void) | null = null;
+    let unlistenDragDrop: (() => void) | null = null;
+
+    try {
+      listen<ProgressEvent>("fold://progress", (event) => {
+        store.setProgress(event.payload);
+      })
+        .then((fn) => {
+          unlistenProgress = fn;
+        })
+        .catch(() => {});
+    } catch {
+      // Ignore outside Tauri runtime
+    }
+
+    try {
+      getCurrentWebview()
+        .onDragDropEvent((event) => {
+          if (event.payload.type === "enter" || event.payload.type === "over") {
+            setNativeDragOver(true);
+          } else if (event.payload.type === "leave") {
+            setNativeDragOver(false);
+          } else if (event.payload.type === "drop") {
+            setNativeDragOver(false);
+            if (event.payload.paths.length > 0) {
+              void handlePathsDropped(event.payload.paths);
+            }
+          }
+        })
+        .then((fn) => {
+          unlistenDragDrop = fn;
+        })
+        .catch(() => {});
+    } catch {
+      // Ignore outside Tauri runtime
+    }
+
     return () => {
-      unlistenPromise.then((unlisten) => unlisten());
+      unlistenProgress?.();
+      unlistenDragDrop?.();
     };
   }, []);
 
@@ -173,18 +219,123 @@ export default function App() {
     await invoke("cancel_current_job");
   }
 
+  async function handlePathsDropped(paths: string[]) {
+    if (paths.length === 0) return;
+    try {
+      const inspection = await invoke<DropInspectionResult>("inspect_dropped_paths", {
+        paths,
+      });
+      store.setDropInspection(inspection);
+      const firstArchive = inspection.items.find((i) => i.accepted && i.kind === "archive");
+      if (firstArchive) {
+        const rec = await invoke<RecoveryReport>("check_recovery", {
+          archivePath: firstArchive.path,
+        }).catch(() => null);
+        if (rec) store.setRecoveryReport(rec);
+      }
+      if (inspection.overview?.dry_run) {
+        store.setStatusMessage(inspection.overview.dry_run.preflight_summary);
+      } else if (inspection.compress_dry_run) {
+        store.setStatusMessage(inspection.compress_dry_run.summary);
+      } else {
+        const rejectedCount = inspection.items.filter((i) => !i.accepted).length;
+        store.setStatusMessage(
+          rejectedCount > 0
+            ? `${rejectedCount} item(s) rejected.`
+            : `${inspection.items.length} item(s) inspected.`
+        );
+      }
+    } catch (err) {
+      store.setStatusMessage(`Inspect error: ${String(err)}`);
+    }
+  }
+
+  async function handleFilesSelected(files: FileList, intent?: "extract" | "compress") {
+    const nativePaths = Array.from(files)
+      .map((f) => (f as File & { path?: string }).path)
+      .filter((p): p is string => Boolean(p));
+    if (nativePaths.length > 0) {
+      await handlePathsDropped(nativePaths);
+      return;
+    }
+
+    const items: DroppedItemInfo[] = [];
+    for (const f of Array.from(files)) {
+      const head = new Uint8Array(await f.slice(0, 32).arrayBuffer());
+      const magic = detectMagicFromBytes(head, f.name, f.size);
+      const isCompressIntent = intent === "compress";
+      const accepted =
+        f.size > 0 &&
+        (isCompressIntent
+          ? magic.rejectionReason === null || !magic.isArchive
+          : magic.isArchive
+            ? magic.canExtract
+            : intent === undefined && magic.rejectionReason === null);
+      const rejectionReason =
+        f.size === 0
+          ? "File is empty (0 bytes)"
+          : magic.rejectionReason ??
+            (intent === "extract" && !magic.isArchive
+              ? "Not an archive (unrecognized magic bytes)"
+              : null);
+
+      items.push({
+        path: f.name,
+        name: f.name,
+        kind: magic.isArchive ? "archive" : "file",
+        detected_type: magic.type,
+        size: f.size,
+        accepted,
+        rejection_reason: rejectionReason,
+      });
+    }
+
+    const firstAcceptedArchive = items.find((i) => i.accepted && i.kind === "archive");
+    const compressAccepted = items.filter((i) => i.accepted && (i.kind !== "archive" || intent === "compress"));
+    const compressBytes = compressAccepted.reduce((acc, i) => acc + i.size, 0);
+
+    const suggestedDirection =
+      intent ?? (firstAcceptedArchive ? "extract" : "compress");
+
+    store.setDropInspection({
+      items,
+      suggested_direction: suggestedDirection,
+      overview: null,
+      compress_dry_run:
+        suggestedDirection === "compress" && compressAccepted.length > 0
+          ? {
+              file_count: compressAccepted.length,
+              total_source_bytes: compressBytes,
+              peak_bytes_space_saver: compressBytes,
+              peak_bytes_normal: compressBytes * 2,
+              summary: `${compressAccepted.length} files (${formatBytes(compressBytes)}), Space-saver peak ${formatBytes(compressBytes)} vs ${formatBytes(compressBytes * 2)} normal.`,
+            }
+          : null,
+      space_saver_probe: null,
+    });
+    store.setStatusMessage(
+      items.some((i) => !i.accepted)
+        ? `${items.filter((i) => !i.accepted).length} item(s) rejected.`
+        : `${items.length} item(s) ready. Review dry-run summary before starting.`
+    );
+  }
+
   function handleDrop(e: React.DragEvent<HTMLDivElement>) {
     e.preventDefault();
-    const file = e.dataTransfer.files?.[0];
-    if (file) {
-      const anyFile = file as File & { path?: string };
-      if (anyFile.path) {
-        store.setArchivePath(anyFile.path);
-      }
+    setNativeDragOver(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      void handleFilesSelected(e.dataTransfer.files);
     }
   }
 
   const dryRun = store.overview?.dry_run ?? null;
+  const compressDryRun = store.compressDryRun;
+  const isEmptyState =
+    store.droppedItems.length === 0 &&
+    !store.overview &&
+    !store.compressDryRun &&
+    !store.archivePath.trim() &&
+    !store.sourceDir.trim();
   const destructiveSentence =
     store.direction === "extract"
       ? store.mode === "SpaceSaver"
@@ -265,7 +416,81 @@ export default function App() {
           </Card>
         )}
 
-      <Card title={store.direction === "extract" ? "Extract Archive" : "Compress Directory"}>
+      {isEmptyState ? (
+        <DropZone
+          onFilesSelected={(files, intent) => void handleFilesSelected(files, intent)}
+          externalDragOver={nativeDragOver}
+          disabled={store.isRunning}
+        />
+      ) : (
+        <>
+          {store.droppedItems.length > 0 && (
+            <Card
+              title={`Dropped Items (${store.droppedItems.length})`}
+              compact
+              headerRight={
+                <Button size="sm" variant="ghost" onClick={store.clearDropped} disabled={store.isRunning}>
+                  Clear
+                </Button>
+              }
+            >
+              <div className="dropped-list">
+                {store.droppedItems.map((item) => (
+                  <div key={`${item.path}-${item.name}`} className="dropped-row">
+                    <Mono truncate className="dropped-row__name">
+                      {item.name}
+                    </Mono>
+                    <Mono muted className="dropped-row__type">
+                      {item.detected_type}
+                    </Mono>
+                    {!item.accepted && item.rejection_reason && (
+                      <span
+                        className="dropped-row__reason fold-mono fold-mono--truncate"
+                        title={item.rejection_reason}
+                      >
+                        {item.rejection_reason}
+                      </span>
+                    )}
+                    <Mono muted className="dropped-row__size">
+                      {formatBytes(item.size)}
+                    </Mono>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+
+          {(dryRun || compressDryRun) && (
+            <Card title="Dry Run Summary" compact>
+              <p className="body-sm">
+                {dryRun ? dryRun.preflight_summary : compressDryRun?.summary}
+              </p>
+              <div className="dry-run-grid">
+                <div className="dry-run-cell">
+                  <span className="field__label">Files</span>
+                  <Mono>{String(dryRun ? dryRun.file_count : compressDryRun?.file_count ?? 0)}</Mono>
+                </div>
+                <div className="dry-run-cell">
+                  <span className="field__label">Size</span>
+                  <Mono>
+                    {dryRun
+                      ? `${formatBytes(dryRun.archive_bytes)} / ${formatBytes(dryRun.total_uncompressed)}`
+                      : formatBytes(compressDryRun?.total_source_bytes ?? 0)}
+                  </Mono>
+                </div>
+                <div className="dry-run-cell">
+                  <span className="field__label">Peak space (Space-saver vs normal)</span>
+                  <Mono>
+                    {dryRun
+                      ? `${formatBytes(dryRun.peak_bytes_space_saver)} vs ${formatBytes(dryRun.peak_bytes_normal)}`
+                      : `${formatBytes(compressDryRun?.peak_bytes_space_saver ?? 0)} vs ${formatBytes(compressDryRun?.peak_bytes_normal ?? 0)}`}
+                  </Mono>
+                </div>
+              </div>
+            </Card>
+          )}
+
+          <Card title={store.direction === "extract" ? "Extract Archive" : "Compress Directory"}>
         <div className="field">
           <label className="field__label">Archive path</label>
           <div className="row">
@@ -502,6 +727,8 @@ export default function App() {
             </div>
           </div>
         </Card>
+      )}
+        </>
       )}
 
       <footer className="app-footer">

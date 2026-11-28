@@ -4,6 +4,8 @@ export { Button } from "./Button";
 export type { ButtonProps, ButtonSize, ButtonVariant } from "./Button";
 export { Card } from "./Card";
 export type { CardProps, CardTone } from "./Card";
+export { DropZone, detectMagicFromBytes } from "./DropZone";
+export type { DropZoneProps, MagicDetection } from "./DropZone";
 export { Mono } from "./Mono";
 export type { MonoProps } from "./Mono";
 export { ProgressBar } from "./ProgressBar";

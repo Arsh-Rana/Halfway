@@ -1,7 +1,10 @@
 import { create } from "zustand";
 import {
   ArchiveOverview,
+  CompressDryRunInfo,
   Direction,
+  DropInspectionResult,
+  DroppedItemInfo,
   FileRowState,
   OperationMode,
   ProgressEvent,
@@ -19,6 +22,8 @@ interface FoldStore {
   useRecycleBin: boolean;
   enableDedup: boolean;
   overview: ArchiveOverview | null;
+  droppedItems: DroppedItemInfo[];
+  compressDryRun: CompressDryRunInfo | null;
   spaceSaverProbe: SpaceSaverProbeResult | null;
   selectedIndices: Set<number>;
   fileStatuses: Record<number, FileRowState>;
@@ -38,6 +43,8 @@ interface FoldStore {
   setUseRecycleBin: (v: boolean) => void;
   setEnableDedup: (v: boolean) => void;
   setOverview: (o: ArchiveOverview | null) => void;
+  setDropInspection: (res: DropInspectionResult) => void;
+  clearDropped: () => void;
   setSpaceSaverProbe: (p: SpaceSaverProbeResult | null) => void;
   toggleEntry: (idx: number) => void;
   resetFileStatuses: () => void;
@@ -57,6 +64,8 @@ export const useFoldStore = create<FoldStore>((set) => ({
   useRecycleBin: true,
   enableDedup: true,
   overview: null,
+  droppedItems: [],
+  compressDryRun: null,
   spaceSaverProbe: null,
   selectedIndices: new Set<number>(),
   fileStatuses: {},
@@ -82,11 +91,52 @@ export const useFoldStore = create<FoldStore>((set) => ({
         probe && !probe.supported && s.mode === "SpaceSaver" ? "Safe" : s.mode;
       return {
         overview,
+        compressDryRun: null,
         spaceSaverProbe: probe,
         mode: nextMode,
         selectedIndices: new Set(overview?.entries.map((e) => e.index) ?? []),
         fileStatuses: {},
       };
+    }),
+  setDropInspection: (res) =>
+    set((s) => {
+      const probe = res.space_saver_probe ?? res.overview?.space_saver_probe ?? null;
+      const nextMode =
+        probe && !probe.supported && s.mode === "SpaceSaver" ? "Safe" : s.mode;
+      const firstArchive = res.items.find((i) => i.accepted && i.kind === "archive");
+      const firstSource = res.items.find((i) => i.accepted && i.kind !== "archive");
+      return {
+        droppedItems: res.items,
+        direction: res.suggested_direction,
+        overview: res.overview,
+        compressDryRun: res.compress_dry_run,
+        spaceSaverProbe: probe,
+        mode: nextMode,
+        archivePath:
+          res.suggested_direction === "extract" && firstArchive
+            ? firstArchive.path
+            : s.archivePath,
+        sourceDir:
+          res.suggested_direction === "compress" && firstSource
+            ? firstSource.path
+            : s.sourceDir,
+        selectedIndices: new Set(res.overview?.entries.map((e) => e.index) ?? []),
+        fileStatuses: {},
+      };
+    }),
+  clearDropped: () =>
+    set({
+      droppedItems: [],
+      overview: null,
+      compressDryRun: null,
+      spaceSaverProbe: null,
+      archivePath: "",
+      sourceDir: "",
+      destDir: "",
+      progress: null,
+      fileStatuses: {},
+      recoveryReport: null,
+      statusMessage: "Drop an archive or folder to get started.",
     }),
   setSpaceSaverProbe: (spaceSaverProbe) =>
     set((s) => ({
