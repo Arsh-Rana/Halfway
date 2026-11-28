@@ -25,5 +25,7 @@
 
 - **Android Devices & SAF Providers**: `FoldForegroundService.kt` and SAF file descriptor `ftruncate`/`fallocate` behavior have not been run on physical Android hardware or an emulator.
 - **Tauri Desktop Runtime**: `ui/` builds cleanly with `tsc && vite build`, but `src-tauri` full native bundle (`cargo tauri build`) and WebView2 runtime integration were not executed locally.
-- **Fuzzing (`cargo-fuzz`)**: Continuous libFuzzer targets for `parse_central_directory` and `decode_entry_payload` are planned; `proptest` covers randomized round-trips for now.
+- **Fuzzing (`cargo-fuzz`)**: Nightly libFuzzer targets (`fuzz_zip_cd`, `fuzz_zip_payload`, `fuzz_salvage`) are configured in `fuzz/` and `.github/workflows/fuzz.yml`, waiting for workflow push (`workflow` PAT scope).
+- **Differential Testing**: `crates/engine/tests/differential_tests.rs` extracts identical ZIP and `.tar.gz` archives with Fold, `bsdtar` (`libarchive`), Python `zipfile`, and `7z` (when installed) and asserts identical SHA-256 trees.
+- **Journal Hardening & Filesystem Probe**: Tested per-record CRC32 envelopes, `.bak` mirror self-healing, double-corruption abort, and 4 MiB write+truncate disk reclaim probe.
 - **External Worker Drivers**: `unrar`, `7z`, `libarchive`, `libdar`, `wimlib` are not linked yet.

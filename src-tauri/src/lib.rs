@@ -5,12 +5,15 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 
 use engine::{
-    advise_operation_mode, compress_zip, detect_format, dry_run_extract, extract_zip,
-    inspect_recovery_state, parse_central_directory, resume_compress_zip, resume_extract_zip,
-    ArchiveFormat, CompressSummary, DeletePolicy, DryRunReport, ExtractSummary, FormatCapabilities,
-    OperationMode, ProgressEvent, RecoveryState, SafetyPolicy, StorageAdvice,
+    advise_operation_mode, compress_zip, detect_format, dry_run_extract, enforce_probe_for_mode,
+    extract_zip, inspect_recovery_state, parse_central_directory, resume_compress_zip,
+    resume_extract_zip, ArchiveFormat, CompressSummary, DeletePolicy, DryRunReport, ExtractSummary,
+    FormatCapabilities, OperationMode, ProgressEvent, RecoveryState, SafetyPolicy, StorageAdvice,
 };
-use storage::{DirOutput, FileJournal, FileSourceManager, FileStorage, JournalEntryMeta};
+use storage::{
+    probe_space_saver_support, DirOutput, FileJournal, FileSourceManager, FileStorage,
+    JournalEntryMeta,
+};
 
 pub struct CancelState(pub Arc<AtomicBool>);
 
@@ -81,6 +84,13 @@ pub fn run_extract(
 ) -> Result<ExtractSummary, String> {
     cancel_state.0.store(false, std::sync::atomic::Ordering::Relaxed);
     let p = PathBuf::from(&archive_path);
+    let effective_mode = if mode == OperationMode::SpaceSaver {
+        let probe_dir = p.parent().unwrap_or_else(|| std::path::Path::new(&dest_dir));
+        let probe = probe_space_saver_support(probe_dir).map_err(|e| e.to_string())?;
+        enforce_probe_for_mode(mode, &probe).0
+    } else {
+        mode
+    };
     let journal_path = p.with_extension("fold-journal");
 
     let mut storage = FileStorage::open(&p).map_err(|e| e.to_string())?;
@@ -96,7 +106,7 @@ pub fn run_extract(
         &mut storage,
         &mut output,
         &mut journal,
-        mode,
+        effective_mode,
         &SafetyPolicy::default(),
         sel_set.as_ref(),
         enable_dedup,
@@ -118,6 +128,13 @@ pub fn run_compress(
 ) -> Result<CompressSummary, String> {
     cancel_state.0.store(false, std::sync::atomic::Ordering::Relaxed);
     let p = PathBuf::from(&archive_path);
+    let effective_mode = if mode == OperationMode::SpaceSaver {
+        let probe = probe_space_saver_support(std::path::Path::new(&source_dir))
+            .map_err(|e| e.to_string())?;
+        enforce_probe_for_mode(mode, &probe).0
+    } else {
+        mode
+    };
     let journal_path = p.with_extension("fold-journal");
 
     let mut storage = FileStorage::create(&p).map_err(|e| e.to_string())?;
@@ -137,7 +154,7 @@ pub fn run_compress(
         &mut storage,
         &mut sources,
         &mut journal,
-        mode,
+        effective_mode,
         del,
         compression_level,
         Some(&cancel_state.0),

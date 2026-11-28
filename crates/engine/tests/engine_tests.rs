@@ -11,8 +11,8 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use storage::{
-    DirOutput, FakeWorld, FileJournal, FileSourceManager, FileStorage, Output, SourceManager,
-    Storage, StorageError,
+    DirOutput, FakeWorld, FileJournal, FileSourceManager, FileStorage, Journal, Output,
+    SourceManager, Storage, StorageError,
 };
 
 fn make_test_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
@@ -745,4 +745,105 @@ fn test_move_on_finish_mode_extract_and_compress() {
         ext_world.output.read_file(Path::new("doc.txt")).unwrap(),
         f1
     );
+}
+
+#[test]
+fn test_journal_corrupted_crash_recovery_and_abort() {
+    let f1 = b"First entry content".to_vec();
+    let f2 = b"Second entry content".to_vec();
+    let zip_bytes = make_test_zip(&[("a.txt", &f1, false), ("b.txt", &f2, false)]);
+
+    let mut world = FakeWorld::new(zip_bytes, None);
+    world.controller.set_budget(Some(10));
+    let _ = extract_zip(
+        &mut world.storage,
+        &mut world.output,
+        &mut world.journal,
+        OperationMode::SpaceSaver,
+        &SafetyPolicy::default(),
+        None,
+        false,
+        None,
+        None,
+    );
+
+    let mut recovered = world.resume_after_crash(None);
+    // Corrupt primary journal copy; backup copy must still let resume succeed!
+    recovered.journal.corrupt_primary_last_line();
+    let res = resume_extract_zip(
+        &mut recovered.storage,
+        &mut recovered.output,
+        &mut recovered.journal,
+        OperationMode::SpaceSaver,
+        &SafetyPolicy::default(),
+        false,
+        None,
+        None,
+    );
+    assert!(
+        res.is_ok(),
+        "Backup journal should recover cleanly: {:?}",
+        res
+    );
+    assert_eq!(recovered.output.read_file(Path::new("a.txt")).unwrap(), f1);
+    assert_eq!(recovered.output.read_file(Path::new("b.txt")).unwrap(), f2);
+
+    // Both journal copies corrupted: resume MUST fail safely without truncating!
+    let mut broken = FakeWorld::new(
+        make_test_zip(&[("x.txt", b"safe", false), ("y.txt", b"also safe", false)]),
+        Some(12),
+    );
+    let _ = extract_zip(
+        &mut broken.storage,
+        &mut broken.output,
+        &mut broken.journal,
+        OperationMode::SpaceSaver,
+        &SafetyPolicy::default(),
+        None,
+        false,
+        None,
+        None,
+    );
+    let mut broken_rec = broken.resume_after_crash(None);
+    assert!(
+        !broken_rec.journal.read_records().unwrap().is_empty(),
+        "Journal must have entries before corruption"
+    );
+    let len_before = broken_rec.storage.len().unwrap();
+    broken_rec.journal.corrupt_primary_last_line();
+    broken_rec.journal.corrupt_backup_last_line();
+    let err = resume_extract_zip(
+        &mut broken_rec.storage,
+        &mut broken_rec.output,
+        &mut broken_rec.journal,
+        OperationMode::SpaceSaver,
+        &SafetyPolicy::default(),
+        false,
+        None,
+        None,
+    );
+    assert!(
+        matches!(
+            err,
+            Err(EngineError::Storage(StorageError::CorruptJournal(_)))
+        ),
+        "Expected CorruptJournal, got {:?}",
+        err
+    );
+    assert_eq!(broken_rec.storage.len().unwrap(), len_before);
+}
+
+#[test]
+fn test_enforce_probe_disables_space_saver_on_cow_failure() {
+    let bad_probe =
+        storage::evaluate_probe_measurements(100_000_000, 96_000_000, 96_000_000, 4 * 1024 * 1024);
+    let (mode, warning) = engine::enforce_probe_for_mode(OperationMode::SpaceSaver, &bad_probe);
+    assert_eq!(mode, OperationMode::Safe);
+    assert!(warning.is_some());
+
+    let good_probe =
+        storage::evaluate_probe_measurements(100_000_000, 96_000_000, 100_000_000, 4 * 1024 * 1024);
+    let (mode_ok, warn_ok) = engine::enforce_probe_for_mode(OperationMode::SpaceSaver, &good_probe);
+    assert_eq!(mode_ok, OperationMode::SpaceSaver);
+    assert!(warn_ok.is_none());
 }

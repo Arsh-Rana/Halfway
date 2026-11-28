@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use storage::SpaceSaverProbeResult;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum OperationMode {
@@ -9,6 +10,19 @@ pub enum OperationMode {
     SpaceSaver,
     /// Archive deleted only after everything is extracted and verified / Sources deleted only after full archive finalized.
     MoveOnFinish,
+}
+
+/// Checks probe results before enabling Space-saver: disables Space-saver and falls back to Safe
+/// on CoW snapshot volumes or providers that fail to reclaim free space on truncate.
+pub fn enforce_probe_for_mode(
+    requested: OperationMode,
+    probe: &SpaceSaverProbeResult,
+) -> (OperationMode, Option<String>) {
+    if requested == OperationMode::SpaceSaver && !probe.supported {
+        (OperationMode::Safe, Some(probe.reason.clone()))
+    } else {
+        (requested, None)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

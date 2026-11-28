@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use crate::error::StorageError;
-use crate::journal::{JournalRecord, SourceFileInfo};
+use crate::journal::{parse_and_verify_lines, JournalEnvelope, JournalRecord, SourceFileInfo};
 use crate::traits::{Journal, Output, SourceManager, Storage};
 
 #[derive(Debug, Clone, Default)]
@@ -263,15 +263,45 @@ impl Output for FakeOutput {
 
 #[derive(Debug, Clone)]
 pub struct FakeJournal {
-    records: Arc<Mutex<Vec<JournalRecord>>>,
+    primary_lines: Arc<Mutex<Vec<String>>>,
+    backup_lines: Arc<Mutex<Vec<String>>>,
     controller: CrashController,
 }
 
 impl FakeJournal {
     pub fn new(controller: CrashController) -> Self {
         Self {
-            records: Arc::new(Mutex::new(Vec::new())),
+            primary_lines: Arc::new(Mutex::new(Vec::new())),
+            backup_lines: Arc::new(Mutex::new(Vec::new())),
             controller,
+        }
+    }
+
+    /// Test helper: corrupts the last primary record line (bitflip) while leaving backup intact.
+    pub fn corrupt_primary_last_line(&self) {
+        let mut p = self.primary_lines.lock().unwrap();
+        if let Some(last) = p.last_mut() {
+            *last = last.replace("\"seq\":", "\"seq\":999");
+            if !last.contains("999") {
+                last.push_str("CORRUPT");
+            }
+        }
+    }
+
+    /// Test helper: truncates the last primary record line (torn write simulation).
+    pub fn truncate_primary_last_line(&self) {
+        let mut p = self.primary_lines.lock().unwrap();
+        if let Some(last) = p.last_mut() {
+            let half = last.len() / 2;
+            last.truncate(half);
+        }
+    }
+
+    /// Test helper: corrupts the backup journal copy.
+    pub fn corrupt_backup_last_line(&self) {
+        let mut b = self.backup_lines.lock().unwrap();
+        if let Some(last) = b.last_mut() {
+            last.push_str("CORRUPT_BAK");
         }
     }
 }
@@ -279,20 +309,47 @@ impl FakeJournal {
 impl Journal for FakeJournal {
     fn append(&mut self, record: &JournalRecord) -> Result<(), StorageError> {
         self.controller.check_op()?;
-        self.records.lock().unwrap().push(record.clone());
-        // Fsync
+        let seq = self.primary_lines.lock().unwrap().len() as u64;
+        let env = JournalEnvelope::new(seq, record.clone())?;
+        let line = serde_json::to_string(&env)?;
+        self.primary_lines.lock().unwrap().push(line.clone());
+        // Fsync primary
+        self.controller.check_op()?;
+        // Mirror to backup + fsync
+        self.backup_lines.lock().unwrap().push(line);
         self.controller.check_op()?;
         Ok(())
     }
 
     fn read_records(&self) -> Result<Vec<JournalRecord>, StorageError> {
         self.controller.check_op()?;
-        Ok(self.records.lock().unwrap().clone())
+        let p_lines = self.primary_lines.lock().unwrap().clone();
+        let b_lines = self.backup_lines.lock().unwrap().clone();
+
+        let p_res = parse_and_verify_lines(&p_lines);
+        let b_res = parse_and_verify_lines(&b_lines);
+
+        match (p_res, b_res) {
+            (Ok(p), Ok(b)) => {
+                if p.len() >= b.len() {
+                    Ok(p.into_iter().map(|e| e.record).collect())
+                } else {
+                    Ok(b.into_iter().map(|e| e.record).collect())
+                }
+            }
+            (Ok(p), Err(_)) => Ok(p.into_iter().map(|e| e.record).collect()),
+            (Err(_), Ok(b)) => Ok(b.into_iter().map(|e| e.record).collect()),
+            (Err(pe), Err(be)) => Err(StorageError::CorruptJournal(format!(
+                "Both primary and backup journals corrupted (primary: {}; backup: {})",
+                pe, be
+            ))),
+        }
     }
 
     fn clear(&mut self) -> Result<(), StorageError> {
         self.controller.check_op()?;
-        self.records.lock().unwrap().clear();
+        self.primary_lines.lock().unwrap().clear();
+        self.backup_lines.lock().unwrap().clear();
         Ok(())
     }
 }
@@ -405,7 +462,8 @@ impl FakeWorld {
         let new_controller = CrashController::new(next_budget);
 
         let storage_data = self.storage.get_data();
-        let records = self.journal.records.lock().unwrap().clone();
+        let p_lines = self.journal.primary_lines.lock().unwrap().clone();
+        let b_lines = self.journal.backup_lines.lock().unwrap().clone();
         let files = self.output.files.lock().unwrap().clone();
         let sources = self.source_manager.sources.lock().unwrap().clone();
         let recycled = self.source_manager.recycled.lock().unwrap().clone();
@@ -416,7 +474,8 @@ impl FakeWorld {
         // part_files are intentionally dropped: incomplete atomic writes are wiped on crash
 
         let journal = FakeJournal::new(new_controller.clone());
-        *journal.records.lock().unwrap() = records;
+        *journal.primary_lines.lock().unwrap() = p_lines;
+        *journal.backup_lines.lock().unwrap() = b_lines;
 
         let source_manager = FakeSourceManager::new(new_controller.clone());
         *source_manager.sources.lock().unwrap() = sources;
