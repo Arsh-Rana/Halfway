@@ -8,3 +8,5 @@ export { Mono } from "./Mono";
 export type { MonoProps } from "./Mono";
 export { ProgressBar } from "./ProgressBar";
 export type { ProgressBarProps, ProgressTone } from "./ProgressBar";
+export { SpaceBar, formatSpaceBytes } from "./SpaceBar";
+export type { SpaceBarProps } from "./SpaceBar";

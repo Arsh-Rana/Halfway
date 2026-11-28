@@ -276,6 +276,7 @@ pub fn compress_fold(
     let total_sources = source_list.len();
     let total_source_bytes: u64 = source_list.iter().map(|s| s.size).sum();
     let mut bytes_freed = 0u64;
+    let mut peak_extra_bytes = 0u64;
 
     for (idx, src) in source_list.iter().enumerate() {
         if let Some(flag) = cancel_flag {
@@ -394,11 +395,16 @@ pub fn compress_fold(
         }
 
         if let Some(cb) = progress_cb.as_deref_mut() {
+            let bytes_left = total_source_bytes.saturating_sub(bytes_freed);
+            peak_extra_bytes = peak_extra_bytes
+                .max((bytes_left + current_offset).saturating_sub(total_source_bytes));
             cb(ProgressEvent {
                 done: idx + 1,
                 total: total_sources,
                 bytes_freed,
-                bytes_remaining: total_source_bytes.saturating_sub(bytes_freed),
+                bytes_left,
+                bytes_processed: current_offset,
+                peak_extra_bytes,
                 current_file: src.rel_path.clone(),
             });
         }
@@ -629,6 +635,7 @@ pub fn extract_fold(
     let total = sorted.len();
     let mut extracted_count = 0usize;
     let mut bytes_extracted = 0u64;
+    let mut peak_extra_bytes = 0u64;
     let mut done_indices = HashSet::new();
 
     for e in &sorted {
@@ -700,11 +707,15 @@ pub fn extract_fold(
 
         if let Some(cb) = progress_cb.as_deref_mut() {
             let cur_len = storage.len().unwrap_or(0);
+            peak_extra_bytes =
+                peak_extra_bytes.max((bytes_extracted + cur_len).saturating_sub(original_len));
             cb(ProgressEvent {
                 done: extracted_count,
                 total,
                 bytes_freed: original_len.saturating_sub(cur_len),
-                bytes_remaining: cur_len,
+                bytes_left: cur_len,
+                bytes_processed: bytes_extracted,
+                peak_extra_bytes,
                 current_file: e.name.clone(),
             });
         }

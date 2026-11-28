@@ -16,7 +16,9 @@ export interface ProgressEvent {
   done: number;
   total: number;
   bytes_freed: number;
-  bytes_remaining: number;
+  bytes_left: number;
+  bytes_processed: number;
+  peak_extra_bytes: number;
   current_file: string;
 }
 

@@ -11,7 +11,8 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import { Badge, Button, Card, Mono, ProgressBar } from "./components";
+import { Badge, Button, Card, Mono, ProgressBar, SpaceBar } from "./components";
+import { ProgressEvent } from "./types";
 import { useFoldStore } from "./store";
 
 const NEUTRAL_TOKENS = [
@@ -34,10 +35,52 @@ const SEMANTIC_TOKENS = [
 ];
 
 const SPACING_TOKENS = [4, 8, 12, 16, 24];
+const GB = 1024 * 1024 * 1024;
+
+const MOCK_SPACE_STREAM: Array<ProgressEvent | null> = [
+  null,
+  {
+    done: 1,
+    total: 12,
+    bytes_freed: Math.round(0.9 * GB),
+    bytes_left: Math.round(9.1 * GB),
+    bytes_processed: Math.round(0.9 * GB),
+    peak_extra_bytes: Math.round(0.25 * GB),
+    current_file: "assets/pack-01.pak",
+  },
+  {
+    done: 4,
+    total: 12,
+    bytes_freed: Math.round(3.1 * GB),
+    bytes_left: Math.round(6.9 * GB),
+    bytes_processed: Math.round(3.1 * GB),
+    peak_extra_bytes: Math.round(0.4 * GB),
+    current_file: "assets/textures-hd.bin",
+  },
+  {
+    done: 8,
+    total: 12,
+    bytes_freed: Math.round(6.8 * GB),
+    bytes_left: Math.round(3.2 * GB),
+    bytes_processed: Math.round(6.8 * GB),
+    peak_extra_bytes: Math.round(0.4 * GB),
+    current_file: "audio/dialogue.ogg",
+  },
+  {
+    done: 12,
+    total: 12,
+    bytes_freed: 10 * GB,
+    bytes_left: 0,
+    bytes_processed: 10 * GB,
+    peak_extra_bytes: Math.round(0.4 * GB),
+    current_file: "assets/final-manifest.json",
+  },
+];
 
 export default function Styleguide() {
   const { theme, toggleTheme } = useFoldStore();
   const [samplePct, setSamplePct] = useState(64);
+  const [streamIndex, setStreamIndex] = useState(2);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -179,6 +222,42 @@ export default function Styleguide() {
         </div>
         <Mono block>
           ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+        </Mono>
+      </Card>
+
+      <Card
+        title="SpaceBar (Mock Event Stream)"
+        headerRight={
+          <div className="row">
+            <Mono muted>{`Event ${streamIndex}/${MOCK_SPACE_STREAM.length - 1}`}</Mono>
+            <Button
+              size="sm"
+              disabled={streamIndex === 0}
+              onClick={() => setStreamIndex((i) => Math.max(0, i - 1))}
+            >
+              Prev
+            </Button>
+            <Button
+              size="sm"
+              onClick={() =>
+                setStreamIndex((i) => (i + 1) % MOCK_SPACE_STREAM.length)
+              }
+            >
+              Next Event
+            </Button>
+            <Button size="sm" onClick={() => setStreamIndex(0)}>
+              Reset
+            </Button>
+          </div>
+        }
+      >
+        <SpaceBar
+          progress={MOCK_SPACE_STREAM[streamIndex]}
+          totalJobBytes={10 * GB}
+          direction="extract"
+        />
+        <Mono muted>
+          {MOCK_SPACE_STREAM[streamIndex]?.current_file ?? "Preflight ready (10.00 GB archive)"}
         </Mono>
       </Card>
 
