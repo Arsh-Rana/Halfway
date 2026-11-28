@@ -15,12 +15,12 @@ pub use batch::{
     advise_operation_mode, run_batch_queue, BatchJob, BatchJobOutcome, InMemoryPasswordStore,
     JobKind, PasswordStore, StorageAdvice,
 };
-pub use compress::{compress_zip, resume_compress_zip};
+pub use compress::{compress_zip, finalize_partial_compress, resume_compress_zip};
 pub use error::EngineError;
 pub use extract::{
     describe_recovery_state, dry_run_extract, extract_zip, extract_zip_with_options,
-    inspect_recovery_state, resume_extract_zip, rewrite_remaining_central_directory,
-    verify_only_extract,
+    finalize_partial_extract, inspect_recovery_state, resume_extract_zip,
+    rewrite_remaining_central_directory, verify_only_extract,
 };
 pub use fold_format::{
     compress_fold, extract_fold, parse_fold_footer, repair_fold_archive, FoldEntryMeta, FoldFooter,

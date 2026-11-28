@@ -463,3 +463,59 @@ fn finalize_zip_index(
     storage.sync()?;
     Ok(())
 }
+
+/// Finalizes an interrupted compression job by writing a valid ZIP Central Directory
+/// for the entries already packed and marking the journal `Finished`.
+pub fn finalize_partial_compress(
+    storage: &mut dyn Storage,
+    journal: &mut dyn Journal,
+) -> Result<usize, EngineError> {
+    let records = journal.read_records()?;
+    let mut packed_records: Vec<ZipEntryBuildInfo> = Vec::new();
+    let mut cd_offset = 0u64;
+    let mut finished = false;
+    let mut source_sizes: HashMap<usize, u64> = HashMap::new();
+
+    for r in records {
+        match r {
+            JournalRecord::CompressHeader { sources } => {
+                for (i, s) in sources.iter().enumerate() {
+                    source_sizes.insert(i, s.size);
+                }
+            }
+            JournalRecord::CompressPacked {
+                file_index,
+                rel_path,
+                archive_offset,
+                compressed_size,
+                crc32,
+                ..
+            } => {
+                let data_off = resolve_local_data_offset(storage, archive_offset)?;
+                let end_off = data_off.saturating_add(compressed_size);
+                cd_offset = cd_offset.max(end_off);
+                packed_records.push(ZipEntryBuildInfo {
+                    name: rel_path,
+                    compression_method: METHOD_DEFLATE,
+                    crc32,
+                    compressed_size,
+                    uncompressed_size: *source_sizes.get(&file_index).unwrap_or(&compressed_size),
+                    local_header_offset: archive_offset,
+                });
+            }
+            JournalRecord::Finished => finished = true,
+            _ => {}
+        }
+    }
+
+    if !finished && !packed_records.is_empty() {
+        let cd_bytes = build_central_directory_and_eocd(&packed_records, cd_offset);
+        storage.write_at(&cd_bytes, cd_offset)?;
+        storage.sync()?;
+        journal.append(&JournalRecord::Finished)?;
+    } else if !finished {
+        journal.append(&JournalRecord::Finished)?;
+    }
+
+    Ok(packed_records.len())
+}
