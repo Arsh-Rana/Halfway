@@ -2,7 +2,9 @@ param(
     [string]$DataDir = ".\bench_data",
     [string]$FoldBin = ".\target\release\fold.exe",
     [int]$FileCount = 8,
-    [int]$FileSizeMB = 8
+    [int]$FileSizeMB = 8,
+    [string]$CsvOut = "",
+    [int]$SampleIntervalMs = 50
 )
 
 $ErrorActionPreference = "Stop"
@@ -12,55 +14,54 @@ if (-not (Test-Path $FoldBin)) {
     cargo build --release -p fold-cli
 }
 
-function Measure-PeakDiskAndRun {
+$samples = New-Object System.Collections.Generic.List[string]
+$samples.Add("phase,elapsed_ms,total_disk_mb,archive_mb,working_dir_mb,measurement_kind")
+
+function Measure-RunWithSampling {
     param(
-        [string]$Label,
+        [string]$PhaseName,
         [string]$WatchDir,
         [string]$ArchivePath,
-        [scriptblock]$Action
+        [string]$ExePath,
+        [string[]]$ArgList
     )
-    $startSize = 0L
-    if (Test-Path $ArchivePath) { $startSize += (Get-Item $ArchivePath).Length }
-    if (Test-Path $WatchDir) {
-        $startSize += ((Get-ChildItem $WatchDir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum)
-    }
-
-    $peakBytes = $startSize
-    $job = Start-Job -ScriptBlock {
-        param($wd, $ap)
-        $max = 0L
-        while ($true) {
-            $cur = 0L
-            if (Test-Path $ap) {
-                $cur += (Get-Item $ap -ErrorAction SilentlyContinue).Length
-            }
-            if (Test-Path $wd) {
-                $sum = (Get-ChildItem $wd -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
-                if ($sum) { $cur += $sum }
-            }
-            if ($cur -gt $max) { $max = $cur }
-            Start-Sleep -Milliseconds 30
-        }
-    } -ArgumentList $WatchDir, $ArchivePath
-
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    & $Action
+    $proc = Start-Process -FilePath $ExePath -ArgumentList $ArgList -PassThru -NoNewWindow
+    $null = $proc.Handle
+    $peakBytes = 0L
+
+    while (-not $proc.HasExited) {
+        $arcLen = if (Test-Path $ArchivePath) { (Get-Item $ArchivePath -ErrorAction SilentlyContinue).Length } else { 0L }
+        $dirSum = 0L
+        if (Test-Path $WatchDir) {
+            $s = (Get-ChildItem $WatchDir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+            if ($s) { $dirSum = [long]$s }
+        }
+        $cur = $arcLen + $dirSum
+        if ($cur -gt $peakBytes) { $peakBytes = $cur }
+        $samples.Add(("{0},{1},{2:F3},{3:F3},{4:F3},measured" -f $PhaseName, [int]$sw.ElapsedMilliseconds, ($cur / 1MB), ($arcLen / 1MB), ($dirSum / 1MB)))
+        Start-Sleep -Milliseconds $SampleIntervalMs
+    }
+    $proc.WaitForExit()
     $sw.Stop()
 
-    # Read final snapshot and stop sampler
-    $finalBytes = 0L
-    if (Test-Path $ArchivePath) { $finalBytes += (Get-Item $ArchivePath).Length }
+    $arcFinal = if (Test-Path $ArchivePath) { (Get-Item $ArchivePath -ErrorAction SilentlyContinue).Length } else { 0L }
+    $dirFinal = 0L
     if (Test-Path $WatchDir) {
-        $sum = (Get-ChildItem $WatchDir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
-        if ($sum) { $finalBytes += $sum }
+        $s = (Get-ChildItem $WatchDir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+        if ($s) { $dirFinal = [long]$s }
     }
-    Stop-Job $job | Out-Null
-    Remove-Job $job -Force | Out-Null
+    $finalCur = $arcFinal + $dirFinal
+    if ($finalCur -gt $peakBytes) { $peakBytes = $finalCur }
+    $samples.Add(("{0},{1},{2:F3},{3:F3},{4:F3},measured" -f $PhaseName, [int]$sw.ElapsedMilliseconds, ($finalCur / 1MB), ($arcFinal / 1MB), ($dirFinal / 1MB)))
 
-    $peakBytes = [Math]::Max($startSize, $finalBytes)
-    $datasetBytes = $FileCount * $FileSizeMB * 1MB
-    $peakExtraMB = [Math]::Round([Math]::Max(0, ($peakBytes - $datasetBytes)) / 1MB, 2)
-    Write-Host ("{0}: time={1:N2}s | final={2:N2} MB | peak_extra_over_data={3:N2} MB" -f $Label, $sw.Elapsed.TotalSeconds, ($finalBytes / 1MB), $peakExtraMB)
+    return @{
+        ExitCode = $proc.ExitCode
+        ElapsedSec = $sw.Elapsed.TotalSeconds
+        PeakBytes = $peakBytes
+        FinalArchiveBytes = $arcFinal
+        FinalDirBytes = $dirFinal
+    }
 }
 
 if (Test-Path $DataDir) { Remove-Item $DataDir -Recurse -Force }
@@ -79,44 +80,18 @@ Write-Host "Generating $FileCount x $FileSizeMB MB realistic mixed dataset (~2:1
     [IO.File]::WriteAllBytes((Join-Path $srcDir "file_$_.bin"), $bytes)
 }
 
+$datasetBytes = [long]$FileCount * [long]$FileSizeMB * 1MB
 $foldZip = Join-Path $DataDir "fold.zip"
 $foldOut = Join-Path $DataDir "fold_out"
 New-Item -ItemType Directory -Force -Path $foldOut | Out-Null
 
-# Sampled synchronously via PowerShell runspace / file checks
-$sw = [System.Diagnostics.Stopwatch]::StartNew()
-$proc = Start-Process -FilePath $FoldBin -ArgumentList @("compress", "`"$srcDir`"", "`"$foldZip`"", "--space-saver") -PassThru -NoNewWindow
-$null = $proc.Handle
-$peakCompress = 0L
-while (-not $proc.HasExited) {
-    $cur = 0L
-    if (Test-Path $foldZip) { $cur += (Get-Item $foldZip -ErrorAction SilentlyContinue).Length }
-    $s = (Get-ChildItem $srcDir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
-    if ($s) { $cur += $s }
-    if ($cur -gt $peakCompress) { $peakCompress = $cur }
-    Start-Sleep -Milliseconds 25
-}
-$proc.WaitForExit()
-$sw.Stop()
-$zipLen = (Get-Item $foldZip).Length
-Write-Host ("Fold Compress (Space-saver): time={0:N2}s | peak_total={1:N2} MB | archive={2:N2} MB" -f $sw.Elapsed.TotalSeconds, ($peakCompress / 1MB), ($zipLen / 1MB))
+$compRes = Measure-RunWithSampling -PhaseName "fold_compress_space_saver" -WatchDir $srcDir -ArchivePath $foldZip -ExePath $FoldBin -ArgList @("compress", "`"$srcDir`"", "`"$foldZip`"", "--space-saver")
+if ($compRes.ExitCode -ne 0) { throw "Fold compress failed ($($compRes.ExitCode))" }
+Write-Host ("Fold Compress (Space-saver): time={0:N2}s | peak_total={1:N2} MB | archive={2:N2} MB" -f $compRes.ElapsedSec, ($compRes.PeakBytes / 1MB), ($compRes.FinalArchiveBytes / 1MB))
 
-$sw2 = [System.Diagnostics.Stopwatch]::StartNew()
-$proc2 = Start-Process -FilePath $FoldBin -ArgumentList @("extract", "`"$foldZip`"", "`"$foldOut`"", "--space-saver", "--fast") -PassThru -NoNewWindow
-$null = $proc2.Handle
-$peakExtract = $zipLen
-while (-not $proc2.HasExited) {
-    $cur = 0L
-    if (Test-Path $foldZip) { $cur += (Get-Item $foldZip -ErrorAction SilentlyContinue).Length }
-    $s = (Get-ChildItem $foldOut -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
-    if ($s) { $cur += $s }
-    if ($cur -gt $peakExtract) { $peakExtract = $cur }
-    Start-Sleep -Milliseconds 25
-}
-$proc2.WaitForExit()
-$sw2.Stop()
-if ($proc2.ExitCode -ne 0) { throw "Fold extract failed with exit code $($proc2.ExitCode)" }
-Write-Host ("Fold Extract (Space-saver):  time={0:N2}s | peak_total={1:N2} MB | remaining_archive={2} B" -f $sw2.Elapsed.TotalSeconds, ($peakExtract / 1MB), (Get-Item $foldZip).Length)
+$extRes = Measure-RunWithSampling -PhaseName "fold_extract_space_saver" -WatchDir $foldOut -ArchivePath $foldZip -ExePath $FoldBin -ArgList @("extract", "`"$foldZip`"", "`"$foldOut`"", "--space-saver", "--fast")
+if ($extRes.ExitCode -ne 0) { throw "Fold extract failed ($($extRes.ExitCode))" }
+Write-Host ("Fold Extract (Space-saver):  time={0:N2}s | peak_total={1:N2} MB | remaining_archive={2} B" -f $extRes.ElapsedSec, ($extRes.PeakBytes / 1MB), $extRes.FinalArchiveBytes)
 
 # Compare against bsdtar (libarchive) normal extraction
 $tarZip = Join-Path $DataDir "normal.zip"
@@ -125,19 +100,13 @@ New-Item -ItemType Directory -Force -Path $tarOut | Out-Null
 & $FoldBin compress $foldOut $tarZip --safe | Out-Null
 $tarZipLen = (Get-Item $tarZip).Length
 
-$sw3 = [System.Diagnostics.Stopwatch]::StartNew()
-tar.exe -xf $tarZip -C $tarOut
-$sw3.Stop()
-$tarOutLen = (Get-ChildItem $tarOut -Recurse -File | Measure-Object -Property Length -Sum).Sum
-$normalPeak = $tarZipLen + $tarOutLen
-Write-Host ("Normal Extract (bsdtar):     time={0:N2}s | peak_total={1:N2} MB (2x disk)" -f $sw3.Elapsed.TotalSeconds, ($normalPeak / 1MB))
+$tarRes = Measure-RunWithSampling -PhaseName "bsdtar_extract_normal" -WatchDir $tarOut -ArchivePath $tarZip -ExePath "tar.exe" -ArgList @("-xf", "`"$tarZip`"", "-C", "`"$tarOut`"")
+if ($tarRes.ExitCode -ne 0) { throw "bsdtar extract failed ($($tarRes.ExitCode))" }
+Write-Host ("Normal Extract (bsdtar):     time={0:N2}s | peak_total={1:N2} MB (dataset={2:N2} MB, archive={3:N2} MB)" -f $tarRes.ElapsedSec, ($tarRes.PeakBytes / 1MB), ($datasetBytes / 1MB), ($tarZipLen / 1MB))
 
-$sevenZ = Get-Command 7z.exe -ErrorAction SilentlyContinue
-if ($sevenZ) {
-    $z7Out = Join-Path $DataDir "7z_out"
-    New-Item -ItemType Directory -Force -Path $z7Out | Out-Null
-    $sw4 = [System.Diagnostics.Stopwatch]::StartNew()
-    & 7z.exe x -y "-o$z7Out" $tarZip | Out-Null
-    $sw4.Stop()
-    Write-Host ("7-Zip Extract:               time={0:N2}s | peak_total={1:N2} MB" -f $sw4.Elapsed.TotalSeconds, ($normalPeak / 1MB))
+if (-not [string]::IsNullOrWhiteSpace($CsvOut)) {
+    $csvParent = Split-Path -Parent $CsvOut
+    if ($csvParent -and -not (Test-Path $csvParent)) { New-Item -ItemType Directory -Force -Path $csvParent | Out-Null }
+    [System.IO.File]::WriteAllLines($CsvOut, $samples)
+    Write-Host "Wrote $($samples.Count - 1) 50ms samples to $CsvOut"
 }
