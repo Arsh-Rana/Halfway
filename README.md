@@ -83,7 +83,7 @@ See [docs/BENCHMARK.md](docs/BENCHMARK.md) and [scripts/benchmark.ps1](scripts/b
 | Magic-bytes format detector, batch queue, low-storage advisor | **Done** | Unit tests |
 | Sandboxed worker IPC protocol & path/network isolation | **Scaffold** | Sandbox policy unit test; external decoders not linked |
 | Tauri 2 + React + TS desktop UI | **Scaffold** | `ui/` builds via `tsc && vite build`; `src-tauri` binary untested |
-| Android SAF FD + ForegroundService | **Scaffold** | Kotlin service written; untested on Android hardware |
+| Android SAF FD + ForegroundService + Intents | **Scaffold** | Tested on Android 14 x86_64 emulator (`9/9` `androidTest` + `am kill`/`force-stop` chaos + `360/412 px` phone UI); no real Android device tested yet — see [docs/ANDROID_TEST_PLAN.md](docs/ANDROID_TEST_PLAN.md) |
 | External C/C++ parsers (`rar`, `7z`, `tar.zst`, `cab`, `lzh`, `wim`, `dar`) | **Planned** | Policy table defined only |
 | OS Keystore integration (Windows Credential Manager / Android Keystore) | **Planned** | `PasswordStore` trait only |
 
@@ -141,6 +141,8 @@ fold compress ./source_dir archive.fold --space-saver --recovery --password mypa
 - [Benchmarks](docs/BENCHMARK.md)
 - [Format Matrix & Licensing](docs/FORMATS.md)
 - [Testing & Known Gaps](docs/TESTING.md)
+- [Android Setup & Release Signing](docs/ANDROID.md)
+- [Android Manual Test Plan](docs/ANDROID_TEST_PLAN.md)
 - [Roadmap](docs/ROADMAP.md)
 
 ## License & Credits
