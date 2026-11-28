@@ -19,3 +19,6 @@ serde_json = "1.0"
 storage = { package = "fold-storage", path = "../crates/storage" }
 engine = { package = "fold-engine", path = "../crates/engine" }
 worker = { package = "fold-worker", path = "../crates/worker" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"

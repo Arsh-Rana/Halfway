@@ -1,4 +1,5 @@
 use crate::error::StorageError;
+use crate::traits::Storage;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -98,6 +99,100 @@ pub fn probe_space_saver_support(dir: &Path) -> Result<SpaceSaverProbeResult, St
         free_after_truncate,
         PROBE_SIZE as u64,
     ))
+}
+
+/// Probes any `Storage` destination (e.g. Android SAF fd) using `probe_bytes` to check whether
+/// `truncate(0) + sync()` actually reclaims blocks. Providers that reject truncate or fail to
+/// free blocks return `supported: false` with a clear fallback reason.
+pub fn probe_storage_provider_with_size(
+    storage: &mut dyn Storage,
+    probe_bytes: usize,
+    measure_free_bytes: &dyn Fn() -> Result<u64, StorageError>,
+) -> SpaceSaverProbeResult {
+    let free_before = match measure_free_bytes() {
+        Ok(b) => b,
+        Err(e) => {
+            return SpaceSaverProbeResult {
+                supported: false,
+                free_before: 0,
+                free_after_write: 0,
+                free_after_truncate: 0,
+                bytes_reclaimed: 0,
+                reason: format!(
+                    "Destination provider cannot report free space ({}); disabling Space-saver (using Safe mode).",
+                    e
+                ),
+            };
+        }
+    };
+
+    let block = vec![0xA5u8; 64 * 1024];
+    let mut written = 0usize;
+    while written < probe_bytes {
+        let chunk = (probe_bytes - written).min(block.len());
+        if let Err(e) = storage.write_at(&block[..chunk], written as u64) {
+            return SpaceSaverProbeResult {
+                supported: false,
+                free_before,
+                free_after_write: free_before,
+                free_after_truncate: free_before,
+                bytes_reclaimed: 0,
+                reason: format!(
+                    "Destination provider failed probe write ({}); disabling Space-saver (using Safe mode).",
+                    e
+                ),
+            };
+        }
+        written += chunk;
+    }
+
+    if let Err(e) = storage.sync() {
+        return SpaceSaverProbeResult {
+            supported: false,
+            free_before,
+            free_after_write: free_before,
+            free_after_truncate: free_before,
+            bytes_reclaimed: 0,
+            reason: format!(
+                "Destination provider failed probe sync ({}); disabling Space-saver (using Safe mode).",
+                e
+            ),
+        };
+    }
+
+    let free_after_write = measure_free_bytes().unwrap_or(free_before);
+
+    if let Err(e) = storage.truncate(0) {
+        return SpaceSaverProbeResult {
+            supported: false,
+            free_before,
+            free_after_write,
+            free_after_truncate: free_after_write,
+            bytes_reclaimed: 0,
+            reason: format!(
+                "Destination provider cannot truncate ({}); disabling Space-saver (using Safe mode).",
+                e
+            ),
+        };
+    }
+
+    let _ = storage.sync();
+    let free_after_truncate = measure_free_bytes().unwrap_or(free_after_write);
+
+    evaluate_probe_measurements(
+        free_before,
+        free_after_write,
+        free_after_truncate,
+        probe_bytes as u64,
+    )
+}
+
+/// Runs the standard 4 MiB truncate-reclaim probe on a `Storage` destination.
+pub fn probe_storage_provider(
+    storage: &mut dyn Storage,
+    measure_free_bytes: &dyn Fn() -> Result<u64, StorageError>,
+) -> SpaceSaverProbeResult {
+    probe_storage_provider_with_size(storage, 4 * 1024 * 1024, measure_free_bytes)
 }
 
 #[cfg(target_os = "windows")]

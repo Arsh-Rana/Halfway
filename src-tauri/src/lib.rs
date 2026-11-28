@@ -19,6 +19,9 @@ use storage::{
 
 pub struct CancelState(pub Arc<AtomicBool>);
 
+#[cfg(target_os = "android")]
+mod android_saf;
+
 mod commands {
     use super::*;
 

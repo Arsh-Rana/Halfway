@@ -100,10 +100,31 @@ adb install -r "src-tauri\gen\android\app\build\outputs\apk\universal\debug\app-
 adb shell am start -n "app.fold.archiver/.MainActivity"
 ```
 
-## Current Android Scaffold Status (Step 1)
+## 4. Run Instrumented Storage Tests (`androidTest`)
 
-- **Working**: Rust core crates (`fold-storage`, `fold-engine`, `fold-worker`, `fold-cli`) and `fold-tauri` compile for `aarch64-linux-android` and `x86_64-linux-android`; generated Tauri 2 Gradle project in `src-tauri/gen/android/` produces a debug APK with the React UI.
-- **Stubbed / Not Yet Wired**:
-  - `src-tauri/android/FoldForegroundService.kt` defines a foreground service and `openSafDescriptor(uri)` helper, but is not yet registered in `src-tauri/gen/android/app/src/main/AndroidManifest.xml` or bridged via JNI.
-  - SAF `content://` URI picking and passing duped file descriptors into `FileStorage` / `DirOutput` are not yet wired from Kotlin/Tauri to Rust.
+After building the native libraries with `cargo tauri android build --debug --apk -t aarch64 -t x86_64` and booting `fold-api34`:
+
+```powershell
+Set-Location "src-tauri\gen\android"
+.\gradlew.bat :app:connectedX86_64DebugAndroidTest -x :app:rustBuildX86_64Debug --no-daemon --console=plain
+```
+
+`FoldStorageInstrumentedTest` covers:
+- `testTruncateOnDetachedSafFd`: `ParcelFileDescriptor.detachFd()` -> `SafFdStorage::from_raw_fd` (`pread`/`pwrite`/`ftruncate`/`fsync`).
+- `testProbeOnRealStorageAndNonTruncatablePipe`: `probe_space_saver` on app storage and non-truncatable pipe fallback (`supported = false` with reason string).
+- `testSafOutputPartRenameAndFallbackAndPrivateJournal`: `engine::extract_zip` into `MockSafDocumentsProvider` covering `.part` + `DocumentsContract.renameDocument`, fallback to `filesDir/tmp` staging when `renameDocument` throws `UnsupportedOperationException`, and `FileJournal` placement strictly inside `filesDir/journals`.
+- `testJournalSurvivesRealProcessKill`: checkpoints a journal in `:killtest` (`JournalKillTestService`), sends `SIGKILL` (`Process.killProcess`), waits for Binder death, and recovers via `engine::describe_recovery_state`.
+
+## Current Android Scaffold Status (Step 2)
+
+- **Working**:
+  - Rust workspace + Android targets (`aarch64-linux-android`, `x86_64-linux-android`) and debug universal APK (`app-universal-debug.apk`).
+  - `fold-storage` SAF backend (`SafFdStorage`, `SafOutput`, `SafSourceManager`, `probe_storage_provider`) without touching `fold-engine`.
+  - JNI bridge (`src-tauri/src/android_saf.rs`) and Kotlin SAF tree helper (`SafTreeHelper.kt`, `FoldJni.kt`) strictly using SAF `ContentResolver` + `DocumentsContract` + `ParcelFileDescriptor.detachFd()` and app-private `filesDir` for journals/temp files (no `MANAGE_EXTERNAL_STORAGE`).
+  - All 4 `FoldStorageInstrumentedTest` cases passing on `fold-api34` (`x86_64` API 34 emulator).
+- **Still Pending (Later Steps)**:
+  - `src-tauri/android/FoldForegroundService.kt` manifest registration / Tauri command bindings so the React UI triggers SAF pickers and extraction jobs end-to-end.
   - External C/C++ worker drivers (`7z`, `rar`, `wim`, `dar`) remain unlinked stubs in `crates/worker`.
+- **Emulator-Only vs Real Device Coverage**:
+  - Verified on `x86_64` API 34 emulator (`MockSafDocumentsProvider` + pipe fd): detached fd read/write/`ftruncate`/`fsync`, `.part` + `renameDocument` + `filesDir/tmp` fallback, `filesDir/journals` durability across `SIGKILL`.
+  - Requires a physical Android device to verify: OEM `ExternalStorageProvider`, removable SD card (exFAT/FAT32) `ftruncate`/`fstatvfs` reclaim thresholds, cloud `DocumentsProvider` virtual/non-seekable fds (Google Drive, OneDrive), and `arm64-v8a` runtime execution.

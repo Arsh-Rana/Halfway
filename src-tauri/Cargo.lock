@@ -938,6 +938,7 @@ dependencies = [
  "fold-engine",
  "fold-storage",
  "fold-worker",
+ "jni",
  "serde",
  "serde_json",
  "tauri",
