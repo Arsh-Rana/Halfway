@@ -81,11 +81,17 @@ export function SpaceBar({
           />
           <div
             className="fold-spacebar__seg fold-spacebar__seg--remaining"
-            style={{ width: `${remainingWidth}%` }}
+            style={{
+              width: `${remainingWidth}%`,
+              borderRightWidth: remainingWidth > 0 ? undefined : 0,
+            }}
           />
           <div
             className="fold-spacebar__seg fold-spacebar__seg--freed"
-            style={{ width: `${freedWidth}%` }}
+            style={{
+              width: `${freedWidth}%`,
+              borderWidth: freedWidth > 0 ? undefined : 0,
+            }}
           />
         </div>
         <div className="fold-spacebar__tick" title="Normal tool 2x peak">
