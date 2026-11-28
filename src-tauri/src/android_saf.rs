@@ -21,6 +21,7 @@ struct AndroidRuntimeState {
     app_context: GlobalRef,
     service_class: GlobalRef,
     saf_helper_class: GlobalRef,
+    updater_class: GlobalRef,
     files_dir: PathBuf,
     cache_dir: PathBuf,
 }
@@ -158,6 +159,61 @@ pub(crate) fn notify_finished(cancelled: bool) {
     });
 }
 
+pub(crate) fn fetch_releases_json(api_url: &str) -> Result<String, String> {
+    let rt = ANDROID_RUNTIME
+        .get()
+        .ok_or_else(|| "Android runtime is not initialized.".to_string())?;
+    let mut env = rt
+        .jvm
+        .attach_current_thread()
+        .map_err(|e| format!("JNI attach failed: {}", e))?;
+    let cls = unsafe { JClass::from_raw(rt.updater_class.as_obj().as_raw()) };
+    let j_url = env.new_string(api_url).map_err(|e| e.to_string())?;
+    let res = env
+        .call_static_method(
+            cls,
+            "fetchReleasesJson",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &[JValue::Object(&j_url)],
+        )
+        .map_err(|e| format_jni_exception(&mut env, &format!("Update fetch failed: {}", e)))?;
+    let obj = res.l().map_err(|e| e.to_string())?;
+    let jstr = JString::from(obj);
+    env.get_string(&jstr)
+        .map(String::from)
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn download_and_install_apk(asset_url: &str, file_name: &str) -> Result<String, String> {
+    let rt = ANDROID_RUNTIME
+        .get()
+        .ok_or_else(|| "Android runtime is not initialized.".to_string())?;
+    let mut env = rt
+        .jvm
+        .attach_current_thread()
+        .map_err(|e| format!("JNI attach failed: {}", e))?;
+    let cls = unsafe { JClass::from_raw(rt.updater_class.as_obj().as_raw()) };
+    let j_url = env.new_string(asset_url).map_err(|e| e.to_string())?;
+    let j_name = env.new_string(file_name).map_err(|e| e.to_string())?;
+    let res = env
+        .call_static_method(
+            cls,
+            "downloadAndInstallApk",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            &[
+                JValue::Object(rt.app_context.as_obj()),
+                JValue::Object(&j_url),
+                JValue::Object(&j_name),
+            ],
+        )
+        .map_err(|e| format_jni_exception(&mut env, &format!("APK update failed: {}", e)))?;
+    let obj = res.l().map_err(|e| e.to_string())?;
+    let jstr = JString::from(obj);
+    env.get_string(&jstr)
+        .map(String::from)
+        .map_err(|e| e.to_string())
+}
+
 /// RAII guard guaranteeing the partial wake lock is released on finish, pause, error, or panic.
 pub(crate) struct WriteWakeScopeGuard;
 
@@ -173,7 +229,10 @@ impl Drop for WriteWakeScopeGuard {
     }
 }
 
-pub(crate) fn open_saf_storage_from_uri(uri: &str, mode: &str) -> Result<SafFdStorage, StorageError> {
+pub(crate) fn open_saf_storage_from_uri(
+    uri: &str,
+    mode: &str,
+) -> Result<SafFdStorage, StorageError> {
     let rt = ANDROID_RUNTIME
         .get()
         .ok_or_else(|| StorageError::Other("Android runtime not initialized".into()))?;
@@ -182,8 +241,12 @@ pub(crate) fn open_saf_storage_from_uri(uri: &str, mode: &str) -> Result<SafFdSt
         .attach_current_thread()
         .map_err(|e| StorageError::Other(e.to_string()))?;
     let cls = unsafe { JClass::from_raw(rt.saf_helper_class.as_obj().as_raw()) };
-    let j_uri = env.new_string(uri).map_err(|e| StorageError::Other(e.to_string()))?;
-    let j_mode = env.new_string(mode).map_err(|e| StorageError::Other(e.to_string()))?;
+    let j_uri = env
+        .new_string(uri)
+        .map_err(|e| StorageError::Other(e.to_string()))?;
+    let j_mode = env
+        .new_string(mode)
+        .map_err(|e| StorageError::Other(e.to_string()))?;
     let val = env.call_static_method(
         &cls,
         "openArchiveFdFromUri",
@@ -206,7 +269,8 @@ pub(crate) fn open_saf_storage_from_uri(uri: &str, mode: &str) -> Result<SafFdSt
             Ok(unsafe { SafFdStorage::from_raw_fd(fd as RawFd) })
         }
         Err(e) => {
-            let msg = format_jni_exception(&mut env, &format!("openArchiveFdFromUri failed: {}", e));
+            let msg =
+                format_jni_exception(&mut env, &format!("openArchiveFdFromUri failed: {}", e));
             Err(StorageError::Other(msg))
         }
     }
@@ -279,7 +343,10 @@ pub(crate) fn open_saf_output_from_uri(
         &cls,
         "createFromUri",
         "(Landroid/content/Context;Ljava/lang/String;)Lapp/fold/archiver/SafTreeHelper;",
-        &[JValue::Object(rt.app_context.as_obj()), JValue::Object(&j_uri)],
+        &[
+            JValue::Object(rt.app_context.as_obj()),
+            JValue::Object(&j_uri),
+        ],
     );
     match val {
         Ok(v) => {
@@ -288,13 +355,18 @@ pub(crate) fn open_saf_output_from_uri(
             Ok(SafOutput::new(bridge, rt.files_dir.join("tmp")))
         }
         Err(e) => {
-            let msg = format_jni_exception(&mut env, &format!("SafTreeHelper.createFromUri failed: {}", e));
+            let msg = format_jni_exception(
+                &mut env,
+                &format!("SafTreeHelper.createFromUri failed: {}", e),
+            );
             Err(StorageError::Other(msg))
         }
     }
 }
 
-pub(crate) fn probe_saf_tree_uri(tree_uri: &str) -> Result<storage::SpaceSaverProbeResult, StorageError> {
+pub(crate) fn probe_saf_tree_uri(
+    tree_uri: &str,
+) -> Result<storage::SpaceSaverProbeResult, StorageError> {
     let rt = ANDROID_RUNTIME
         .get()
         .ok_or_else(|| StorageError::Other("Android runtime not initialized".into()))?;
@@ -311,7 +383,10 @@ pub(crate) fn probe_saf_tree_uri(tree_uri: &str) -> Result<storage::SpaceSaverPr
             &cls,
             "createFromUri",
             "(Landroid/content/Context;Ljava/lang/String;)Lapp/fold/archiver/SafTreeHelper;",
-            &[JValue::Object(rt.app_context.as_obj()), JValue::Object(&j_uri)],
+            &[
+                JValue::Object(rt.app_context.as_obj()),
+                JValue::Object(&j_uri),
+            ],
         )
         .map_err(|e| StorageError::Other(format_jni_exception(&mut env, &e.to_string())))?;
     let helper = val.l().map_err(|e| StorageError::Other(e.to_string()))?;
@@ -467,7 +542,9 @@ impl<O: Output> Output for GuardedOutput<O> {
     }
 
     fn read_file(&self, rel_path: &Path) -> Result<Vec<u8>, StorageError> {
-        self.inner.read_file(rel_path).map_err(|e| self.handle_err(e))
+        self.inner
+            .read_file(rel_path)
+            .map_err(|e| self.handle_err(e))
     }
 
     fn list_files(&self) -> Vec<String> {
@@ -705,6 +782,12 @@ pub extern "system" fn Java_app_fold_archiver_FoldJni_nativeInitAndroidRuntime(
     let Ok(saf_ref) = env.new_global_ref(saf_cls) else {
         return;
     };
+    let Ok(upd_cls) = env.find_class("app/fold/archiver/FoldUpdater") else {
+        return;
+    };
+    let Ok(upd_ref) = env.new_global_ref(upd_cls) else {
+        return;
+    };
     let Ok(fd_jstr) = env.get_string(&files_dir) else {
         return;
     };
@@ -719,6 +802,7 @@ pub extern "system" fn Java_app_fold_archiver_FoldJni_nativeInitAndroidRuntime(
         app_context: ctx_ref,
         service_class: svc_ref,
         saf_helper_class: saf_ref,
+        updater_class: upd_ref,
         files_dir: f_dir,
         cache_dir: c_dir,
     });

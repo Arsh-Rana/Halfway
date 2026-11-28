@@ -4,17 +4,14 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Placeholder geometric mark representing compressed archive collapse -->
+    <!-- Folded-sheet Steel Cobalt mark aligned with desktop icon.png -->
     <path
-        android:fillColor="#00000000"
-        android:pathData="M34,34 L74,34 L74,74 L34,74 Z"
-        android:strokeWidth="4.5"
-        android:strokeColor="#F4F6FA"
-        android:strokeLineJoin="miter" />
+        android:fillColor="#2754C4"
+        android:pathData="M24,20 L64,20 L84,40 L84,88 L24,88 Z" />
     <path
-        android:fillColor="#4E9AF1"
-        android:pathData="M42,42 L66,42 L54,54 Z" />
+        android:fillColor="#638EF0"
+        android:pathData="M64,20 L64,40 L84,40 Z" />
     <path
-        android:fillColor="#F4F6FA"
-        android:pathData="M42,66 L66,66 L54,54 Z" />
+        android:fillColor="#FAF8F4"
+        android:pathData="M32,73 L76,73 L76,78 L32,78 Z" />
 </vector>
