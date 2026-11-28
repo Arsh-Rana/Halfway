@@ -38,6 +38,9 @@ pub trait Journal: Send {
     fn append(&mut self, record: &JournalRecord) -> Result<(), StorageError>;
     fn read_records(&self) -> Result<Vec<JournalRecord>, StorageError>;
     fn clear(&mut self) -> Result<(), StorageError>;
+    fn last_synced_record(&self) -> Option<u64> {
+        None
+    }
 }
 
 pub trait SourceManager: Send {

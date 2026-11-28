@@ -5,8 +5,8 @@ use storage::{Journal, JournalEntryMeta, JournalRecord, Output, Storage};
 
 use crate::error::EngineError;
 use crate::modes::{
-    format_human_bytes, DryRunReport, ExtractOptions, ExtractSummary, OperationMode, ProgressEvent,
-    RecoveryReport, RecoveryState,
+    format_failure_reason, format_human_bytes, DryRunReport, ExtractOptions, ExtractSummary,
+    FileStatus, OperationMode, ProgressEvent, RecoveryReport, RecoveryState,
 };
 use crate::safety::{
     check_zip_bomb, compute_crc32, compute_sha256, is_directory_entry, validate_entry_path_or_dir,
@@ -339,6 +339,7 @@ pub fn extract_zip(
         group_commit_bytes: 0,
         lag_window_entries: 0,
         parallel_decode_batch: 1,
+        emit_stage_events: false,
     };
     extract_zip_with_options(
         storage,
@@ -477,6 +478,7 @@ pub fn resume_extract_zip(
         group_commit_bytes: 0,
         lag_window_entries: 0,
         parallel_decode_batch: 1,
+        emit_stage_events: false,
     };
 
     run_extract_loop(
@@ -522,6 +524,26 @@ fn decode_and_verify_entry<'a>(
     item: ReadEntryRaw<'a>,
     max_total_size: u64,
 ) -> Result<DecodedEntry<'a>, EngineError> {
+    let payload = decode_raw_only(&item, max_total_size)?;
+    verify_decoded_entry(item, payload)
+}
+
+fn decode_raw_only(item: &ReadEntryRaw<'_>, max_total_size: u64) -> Result<Vec<u8>, EngineError> {
+    if item.is_dir || is_directory_entry(&item.entry.name) {
+        return Ok(Vec::new());
+    }
+    decode_entry_payload(
+        &item.raw,
+        item.entry.compression_method,
+        item.entry.uncompressed_size,
+        max_total_size,
+    )
+}
+
+fn verify_decoded_entry<'a>(
+    item: ReadEntryRaw<'a>,
+    decoded: Vec<u8>,
+) -> Result<DecodedEntry<'a>, EngineError> {
     if item.is_dir || is_directory_entry(&item.entry.name) {
         return Ok(DecodedEntry {
             entry: item.entry,
@@ -531,13 +553,6 @@ fn decode_and_verify_entry<'a>(
             sha256: [0u8; 32],
         });
     }
-
-    let decoded = decode_entry_payload(
-        &item.raw,
-        item.entry.compression_method,
-        item.entry.uncompressed_size,
-        max_total_size,
-    )?;
 
     let actual_crc = compute_crc32(&decoded);
     if actual_crc != item.entry.crc32 {
@@ -555,6 +570,40 @@ fn decode_and_verify_entry<'a>(
         decoded,
         sha256,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_extract_event(
+    progress_cb: &mut Option<&mut dyn FnMut(ProgressEvent)>,
+    done: usize,
+    total: usize,
+    original_len: u64,
+    cur_len: u64,
+    bytes_extracted: u64,
+    peak_extra_bytes: &mut u64,
+    entry_index: Option<usize>,
+    current_file: String,
+    file_status: Option<FileStatus>,
+    failure_reason: Option<String>,
+    journal_seq: Option<u64>,
+) {
+    if let Some(cb) = progress_cb.as_deref_mut() {
+        *peak_extra_bytes =
+            (*peak_extra_bytes).max((bytes_extracted + cur_len).saturating_sub(original_len));
+        cb(ProgressEvent {
+            done,
+            total,
+            bytes_freed: original_len.saturating_sub(cur_len),
+            bytes_left: cur_len,
+            bytes_processed: bytes_extracted,
+            peak_extra_bytes: *peak_extra_bytes,
+            current_file,
+            entry_index,
+            file_status,
+            failure_reason,
+            journal_seq,
+        });
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -724,28 +773,108 @@ fn run_extract_loop(
             continue;
         }
 
-        // Parallel decode when batch > 1, otherwise single-threaded inline decode
+        let batch_metas: Vec<&JournalEntryMeta> = batch_raw.iter().map(|r| r.entry).collect();
+        let cur_len_pre = storage.len().unwrap_or(0);
+        if opts.emit_stage_events {
+            for meta in &batch_metas {
+                emit_extract_event(
+                    progress_cb,
+                    extracted_count,
+                    total_targets,
+                    original_len,
+                    cur_len_pre,
+                    bytes_extracted,
+                    &mut peak_extra_bytes,
+                    Some(meta.index),
+                    meta.name.clone(),
+                    Some(FileStatus::Decoding),
+                    None,
+                    journal.last_synced_record(),
+                );
+            }
+        }
+
+        // Parallel decode when batch > 1, otherwise single-threaded decode -> verifying -> verify
         let max_total = opts.policy.max_total_size;
         let decoded_results: Vec<Result<DecodedEntry, EngineError>> = if batch_raw.len() > 1 {
-            std::thread::scope(|s| {
+            let results: Vec<Result<DecodedEntry, EngineError>> = std::thread::scope(|s| {
                 let handles: Vec<_> = batch_raw
                     .into_iter()
                     .map(|item| s.spawn(move || decode_and_verify_entry(item, max_total)))
                     .collect();
                 handles.into_iter().map(|h| h.join().unwrap()).collect()
-            })
+            });
+            if opts.emit_stage_events {
+                for dec in results.iter().flatten() {
+                    emit_extract_event(
+                        progress_cb,
+                        extracted_count,
+                        total_targets,
+                        original_len,
+                        cur_len_pre,
+                        bytes_extracted,
+                        &mut peak_extra_bytes,
+                        Some(dec.entry.index),
+                        dec.entry.name.clone(),
+                        Some(FileStatus::Verifying),
+                        None,
+                        journal.last_synced_record(),
+                    );
+                }
+            }
+            results
         } else {
-            batch_raw
-                .into_iter()
-                .map(|item| decode_and_verify_entry(item, max_total))
-                .collect()
+            let item = batch_raw.pop().unwrap();
+            let entry_meta = item.entry;
+            let res = match decode_raw_only(&item, max_total) {
+                Ok(payload) => {
+                    if opts.emit_stage_events {
+                        emit_extract_event(
+                            progress_cb,
+                            extracted_count,
+                            total_targets,
+                            original_len,
+                            cur_len_pre,
+                            bytes_extracted,
+                            &mut peak_extra_bytes,
+                            Some(entry_meta.index),
+                            entry_meta.name.clone(),
+                            Some(FileStatus::Verifying),
+                            None,
+                            journal.last_synced_record(),
+                        );
+                    }
+                    verify_decoded_entry(item, payload)
+                }
+                Err(e) => Err(e),
+            };
+            vec![res]
         };
 
         // Ordered commit strictly in descending offset order
-        for (res, entry_can_truncate) in decoded_results.into_iter().zip(batch_can_truncate) {
+        for ((res, meta), entry_can_truncate) in decoded_results
+            .into_iter()
+            .zip(batch_metas)
+            .zip(batch_can_truncate)
+        {
             let dec = match res {
                 Ok(d) => d,
                 Err(e) => {
+                    let cur_len_err = storage.len().unwrap_or(0);
+                    emit_extract_event(
+                        progress_cb,
+                        extracted_count,
+                        total_targets,
+                        original_len,
+                        cur_len_err,
+                        bytes_extracted,
+                        &mut peak_extra_bytes,
+                        Some(meta.index),
+                        meta.name.clone(),
+                        Some(FileStatus::Failed),
+                        Some(format_failure_reason(&e)),
+                        journal.last_synced_record(),
+                    );
                     if opts.mode == OperationMode::SpaceSaver {
                         rollback_lag_window(&mut lag_queue, output);
                     }
@@ -767,12 +896,33 @@ fn run_extract_loop(
                 }
 
                 if !linked {
-                    output.write_file_atomic(
+                    if let Err(err) = output.write_file_atomic(
                         &dec.clean_path,
                         &dec.decoded,
                         dec.entry.crc32,
                         Some(&dec.sha256),
-                    )?;
+                    ) {
+                        let engine_err = EngineError::Storage(err);
+                        let cur_len_err = storage.len().unwrap_or(0);
+                        emit_extract_event(
+                            progress_cb,
+                            extracted_count,
+                            total_targets,
+                            original_len,
+                            cur_len_err,
+                            bytes_extracted,
+                            &mut peak_extra_bytes,
+                            Some(dec.entry.index),
+                            dec.entry.name.clone(),
+                            Some(FileStatus::Failed),
+                            Some(format_failure_reason(&engine_err)),
+                            journal.last_synced_record(),
+                        );
+                        if opts.mode == OperationMode::SpaceSaver {
+                            rollback_lag_window(&mut lag_queue, output);
+                        }
+                        return Err(engine_err);
+                    }
                     if opts.enable_dedup {
                         seen_hashes
                             .entry(dec.sha256)
@@ -817,20 +967,21 @@ fn run_extract_loop(
                 }
             }
 
-            if let Some(cb) = progress_cb.as_deref_mut() {
-                let cur_len = storage.len().unwrap_or(0);
-                peak_extra_bytes =
-                    peak_extra_bytes.max((bytes_extracted + cur_len).saturating_sub(original_len));
-                cb(ProgressEvent {
-                    done: extracted_count,
-                    total: total_targets,
-                    bytes_freed: original_len.saturating_sub(cur_len),
-                    bytes_left: cur_len,
-                    bytes_processed: bytes_extracted,
-                    peak_extra_bytes,
-                    current_file: dec.entry.name.clone(),
-                });
-            }
+            let cur_len = storage.len().unwrap_or(0);
+            emit_extract_event(
+                progress_cb,
+                extracted_count,
+                total_targets,
+                original_len,
+                cur_len,
+                bytes_extracted,
+                &mut peak_extra_bytes,
+                Some(dec.entry.index),
+                dec.entry.name.clone(),
+                Some(FileStatus::Done),
+                None,
+                journal.last_synced_record(),
+            );
         }
     }
 
@@ -855,6 +1006,23 @@ fn run_extract_loop(
                 storage.sync()?;
             }
             journal.append(&JournalRecord::Finished)?;
+            if opts.emit_stage_events {
+                let cur_len = storage.len().unwrap_or(0);
+                emit_extract_event(
+                    progress_cb,
+                    extracted_count,
+                    total_targets,
+                    original_len,
+                    cur_len,
+                    bytes_extracted,
+                    &mut peak_extra_bytes,
+                    None,
+                    String::new(),
+                    None,
+                    None,
+                    journal.last_synced_record(),
+                );
+            }
         }
         OperationMode::MoveOnFinish => {
             storage.truncate(0)?;

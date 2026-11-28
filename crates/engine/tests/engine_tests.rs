@@ -1064,6 +1064,7 @@ fn test_parallel_decode_group_commit_and_crash_recovery() {
         group_commit_bytes: 4096, // Group commit every 4 KB
         lag_window_entries: 0,
         parallel_decode_batch: 4, // 4-way parallel decode, ordered commit
+        emit_stage_events: false,
     };
 
     let mut baseline = FakeWorld::new(zip_bytes.clone(), None);
@@ -1156,6 +1157,7 @@ fn test_lag_window_rolls_back_bad_entry_without_truncating() {
         group_commit_bytes: 0,
         lag_window_entries: 2, // Keep e3 & e2 un-truncated until e1 verifies!
         parallel_decode_batch: 1,
+        emit_stage_events: false,
     };
 
     let mut world = FakeWorld::new(zip_bytes, None);
@@ -1357,4 +1359,92 @@ fn test_plain_language_recovery_summary() {
     assert!(report
         .plain_language_summary
         .contains("safely extracted on disk"));
+}
+
+#[test]
+fn test_per_file_status_transitions_and_crc_failure_reason() {
+    use engine::{extract_zip_with_options, ExtractOptions, FileStatus};
+
+    let f1 = b"Alpha payload".to_vec();
+    let f2 = b"Beta payload".to_vec();
+    let zip_bytes = make_test_zip(&[("a.txt", &f1, false), ("b.txt", &f2, false)]);
+
+    let mut world = FakeWorld::new(zip_bytes.clone(), None);
+    let mut events = Vec::new();
+    let mut on_progress = |ev: engine::ProgressEvent| {
+        events.push(ev);
+    };
+
+    let opts = ExtractOptions {
+        mode: OperationMode::SpaceSaver,
+        emit_stage_events: true,
+        ..Default::default()
+    };
+
+    extract_zip_with_options(
+        &mut world.storage,
+        &mut world.output,
+        &mut world.journal,
+        &opts,
+        None,
+        None,
+        Some(&mut on_progress),
+    )
+    .unwrap();
+
+    let b_statuses: Vec<FileStatus> = events
+        .iter()
+        .filter(|e| e.current_file == "b.txt")
+        .filter_map(|e| e.file_status)
+        .collect();
+    assert_eq!(
+        b_statuses,
+        vec![
+            FileStatus::Decoding,
+            FileStatus::Verifying,
+            FileStatus::Done
+        ]
+    );
+    assert!(
+        events
+            .iter()
+            .filter_map(|e| e.journal_seq)
+            .max()
+            .unwrap_or(0)
+            >= 2
+    );
+
+    // Corrupt a payload byte so CRC32 fails on the first decoded entry
+    let mut bad_zip = zip_bytes;
+    let payload_pos = bad_zip
+        .windows(f2.len())
+        .position(|w| w == f2.as_slice())
+        .unwrap();
+    bad_zip[payload_pos] ^= 0xFF;
+
+    let mut bad_world = FakeWorld::new(bad_zip, None);
+    let mut fail_events = Vec::new();
+    let mut on_fail = |ev: engine::ProgressEvent| {
+        fail_events.push(ev);
+    };
+    let res = extract_zip_with_options(
+        &mut bad_world.storage,
+        &mut bad_world.output,
+        &mut bad_world.journal,
+        &opts,
+        None,
+        None,
+        Some(&mut on_fail),
+    );
+    assert!(res.is_err());
+    let failed = fail_events
+        .iter()
+        .find(|e| e.file_status == Some(FileStatus::Failed))
+        .expect("Expected Failed ProgressEvent");
+    let reason = failed.failure_reason.as_deref().unwrap_or("");
+    assert!(
+        reason.starts_with("CRC32 mismatch, expected "),
+        "Unexpected failure reason: {}",
+        reason
+    );
 }

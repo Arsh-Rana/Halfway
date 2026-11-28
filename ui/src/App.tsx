@@ -14,7 +14,16 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import { Badge, Button, Card, Mono, ProgressBar, SpaceBar } from "./components";
+import {
+  Badge,
+  Button,
+  Card,
+  FileStatusGlyph,
+  JournalIndicator,
+  Mono,
+  ProgressBar,
+  SpaceBar,
+} from "./components";
 import { useFoldStore } from "./store";
 import { ArchiveOverview, OperationMode, ProgressEvent, RecoveryReport } from "./types";
 
@@ -33,7 +42,7 @@ export default function App() {
   const rowVirtualizer = useVirtualizer({
     count: entries.length,
     getScrollElement: () => listParentRef.current,
-    estimateSize: () => 32,
+    estimateSize: () => 28,
     overscan: 10,
   });
 
@@ -83,6 +92,7 @@ export default function App() {
     store.setShowDestructiveConfirm(false);
     store.setIsRunning(true);
     store.setProgress(null);
+    store.resetFileStatuses();
     try {
       if (store.direction === "extract") {
         const sel =
@@ -132,6 +142,7 @@ export default function App() {
 
   async function handleResume() {
     store.setIsRunning(true);
+    store.resetFileStatuses();
     try {
       if (store.direction === "extract") {
         await invoke("run_resume_extract", {
@@ -399,6 +410,7 @@ export default function App() {
             >
               {rowVirtualizer.getVirtualItems().map((virtualRow) => {
                 const entry = entries[virtualRow.index];
+                const rowState = store.fileStatuses[entry.index] ?? { status: "waiting" as const };
                 return (
                   <div
                     key={entry.index}
@@ -413,14 +425,31 @@ export default function App() {
                     }}
                   >
                     <label className="entry-label">
+                      <FileStatusGlyph status={rowState.status} />
                       <input
                         type="checkbox"
                         checked={store.selectedIndices.has(entry.index)}
                         onChange={() => store.toggleEntry(entry.index)}
                       />
-                      <Mono truncate>{entry.name}</Mono>
+                      <Mono truncate className="entry-name">
+                        {entry.name}
+                      </Mono>
                     </label>
-                    <Mono muted>{formatBytes(entry.uncompressed_size)}</Mono>
+                    {rowState.status === "failed" && rowState.reason ? (
+                      <span
+                        className="entry-reason fold-mono fold-mono--truncate"
+                        title={rowState.reason}
+                      >
+                        {rowState.reason}
+                      </span>
+                    ) : (
+                      <Mono muted className="entry-stage">
+                        {rowState.status}
+                      </Mono>
+                    )}
+                    <Mono muted className="entry-size">
+                      {formatBytes(entry.uncompressed_size)}
+                    </Mono>
                   </div>
                 );
               })}
@@ -428,6 +457,11 @@ export default function App() {
           </div>
         </Card>
       )}
+
+      <footer className="app-footer">
+        <Mono muted>{store.statusMessage}</Mono>
+        <JournalIndicator lastRecord={store.journalSeq} pulseKey={store.journalPulseKey} />
+      </footer>
 
       {store.showDestructiveConfirm && (
         <div className="modal-backdrop">

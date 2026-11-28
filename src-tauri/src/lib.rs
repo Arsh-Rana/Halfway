@@ -6,10 +6,11 @@ use tauri::{AppHandle, Emitter, State};
 
 use engine::{
     advise_operation_mode, compress_zip, describe_recovery_state, detect_format, dry_run_extract,
-    enforce_probe_for_mode, extract_zip, parse_central_directory, preview_archive_nested,
-    resume_compress_zip, resume_extract_zip, ArchiveFormat, CompressSummary, DeletePolicy,
-    DryRunReport, ExtractSummary, FormatCapabilities, OperationMode, PreviewNode, ProgressEvent,
-    RecoveryReport, RecoveryState, SafetyPolicy, StorageAdvice,
+    enforce_probe_for_mode, extract_zip_with_options, parse_central_directory,
+    preview_archive_nested, resume_compress_zip, resume_extract_zip, ArchiveFormat,
+    CompressSummary, DeletePolicy, DryRunReport, ExtractOptions, ExtractSummary, FormatCapabilities,
+    OperationMode, PreviewNode, ProgressEvent, RecoveryReport, RecoveryState, SafetyPolicy,
+    StorageAdvice,
 };
 use storage::{
     probe_space_saver_support, DirOutput, FileJournal, FileSourceManager, FileStorage,
@@ -113,14 +114,20 @@ pub fn run_extract(
         let _ = app.emit("fold://progress", ev);
     };
 
-    extract_zip(
+    let opts = ExtractOptions {
+        mode: effective_mode,
+        policy: SafetyPolicy::default(),
+        enable_dedup,
+        emit_stage_events: true,
+        ..Default::default()
+    };
+
+    extract_zip_with_options(
         &mut storage,
         &mut output,
         &mut journal,
-        effective_mode,
-        &SafetyPolicy::default(),
+        &opts,
         sel_set.as_ref(),
-        enable_dedup,
         Some(&cancel_state.0),
         Some(&mut emit_progress),
     )

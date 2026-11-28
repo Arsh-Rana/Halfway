@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use storage::{Journal, JournalRecord, SourceFileInfo, SourceManager, Storage};
 
 use crate::error::EngineError;
-use crate::modes::{CompressSummary, DeletePolicy, OperationMode, ProgressEvent};
+use crate::modes::{
+    format_failure_reason, CompressSummary, DeletePolicy, FileStatus, OperationMode, ProgressEvent,
+};
 use crate::safety::{compute_crc32, compute_sha256, validate_entry_path};
 use crate::zip::{
     build_central_directory_and_eocd, build_local_header_and_payload, decode_entry_payload,
@@ -223,6 +225,44 @@ fn run_compress_loop(
             }
         }
 
+        let emit_compress_event = |cb_opt: &mut Option<&mut dyn FnMut(ProgressEvent)>,
+                                   done: usize,
+                                   freed: u64,
+                                   processed: u64,
+                                   peak: &mut u64,
+                                   status: Option<FileStatus>,
+                                   reason: Option<String>,
+                                   jseq: Option<u64>| {
+            if let Some(cb) = cb_opt.as_deref_mut() {
+                let bytes_left = total_source_bytes.saturating_sub(freed);
+                *peak = (*peak).max((bytes_left + processed).saturating_sub(total_source_bytes));
+                cb(ProgressEvent {
+                    done,
+                    total: total_sources,
+                    bytes_freed: freed,
+                    bytes_left,
+                    bytes_processed: processed,
+                    peak_extra_bytes: *peak,
+                    current_file: src.rel_path.clone(),
+                    entry_index: Some(idx),
+                    file_status: status,
+                    failure_reason: reason,
+                    journal_seq: jseq,
+                });
+            }
+        };
+
+        emit_compress_event(
+            progress_cb,
+            packed_map.len(),
+            bytes_freed,
+            current_offset,
+            &mut peak_extra_bytes,
+            Some(FileStatus::Decoding),
+            None,
+            journal.last_synced_record(),
+        );
+
         let src_path = Path::new(&src.rel_path);
         let raw_data = sources.read_source(src_path)?;
 
@@ -230,11 +270,20 @@ fn run_compress_loop(
         let src_crc = compute_crc32(&raw_data);
         let src_sha = compute_sha256(&raw_data);
         if src_crc != src.crc32 || src_sha != src.sha256 {
-            return Err(EngineError::Storage(
-                storage::StorageError::Sha256Mismatch {
-                    path: src_path.to_path_buf(),
-                },
-            ));
+            let err = EngineError::Storage(storage::StorageError::Sha256Mismatch {
+                path: src_path.to_path_buf(),
+            });
+            emit_compress_event(
+                progress_cb,
+                packed_map.len(),
+                bytes_freed,
+                current_offset,
+                &mut peak_extra_bytes,
+                Some(FileStatus::Failed),
+                Some(format_failure_reason(&err)),
+                journal.last_synced_record(),
+            );
+            return Err(err);
         }
 
         // Compress (use Deflate if level > 0 and it reduces size, otherwise Stored)
@@ -261,25 +310,54 @@ fn run_compress_loop(
         storage.write_at(&entry_blob, entry_offset)?;
         storage.sync()?;
 
+        emit_compress_event(
+            progress_cb,
+            packed_map.len(),
+            bytes_freed,
+            current_offset,
+            &mut peak_extra_bytes,
+            Some(FileStatus::Verifying),
+            None,
+            journal.last_synced_record(),
+        );
+
         // MANDATORY READ-BACK VERIFICATION before journal PACKED or deleting source!
         let data_off = resolve_local_data_offset(storage, entry_offset)?;
         let mut read_back = vec![0u8; payload.len()];
         let read_n = storage.read_at(&mut read_back, data_off)?;
         if read_n < payload.len() {
-            return Err(EngineError::InvalidArchive(
-                "Read-back verification truncated".into(),
-            ));
+            let err = EngineError::InvalidArchive("Read-back verification truncated".into());
+            emit_compress_event(
+                progress_cb,
+                packed_map.len(),
+                bytes_freed,
+                current_offset,
+                &mut peak_extra_bytes,
+                Some(FileStatus::Failed),
+                Some(format_failure_reason(&err)),
+                journal.last_synced_record(),
+            );
+            return Err(err);
         }
 
         let decoded = decode_entry_payload(&read_back, method, raw_data.len() as u64, u64::MAX)?;
         let verify_crc = compute_crc32(&decoded);
         let verify_sha = compute_sha256(&decoded);
         if verify_crc != src_crc || verify_sha != src_sha {
-            return Err(EngineError::Storage(
-                storage::StorageError::Sha256Mismatch {
-                    path: src_path.to_path_buf(),
-                },
-            ));
+            let err = EngineError::Storage(storage::StorageError::Sha256Mismatch {
+                path: src_path.to_path_buf(),
+            });
+            emit_compress_event(
+                progress_cb,
+                packed_map.len(),
+                bytes_freed,
+                current_offset,
+                &mut peak_extra_bytes,
+                Some(FileStatus::Failed),
+                Some(format_failure_reason(&err)),
+                journal.last_synced_record(),
+            );
+            return Err(err);
         }
 
         let packed_size = payload.len() as u64;
@@ -319,20 +397,16 @@ fn run_compress_loop(
             bytes_freed = bytes_freed.saturating_add(src.size);
         }
 
-        if let Some(cb) = progress_cb.as_deref_mut() {
-            let bytes_left = total_source_bytes.saturating_sub(bytes_freed);
-            peak_extra_bytes = peak_extra_bytes
-                .max((bytes_left + current_offset).saturating_sub(total_source_bytes));
-            cb(ProgressEvent {
-                done: packed_map.len(),
-                total: total_sources,
-                bytes_freed,
-                bytes_left,
-                bytes_processed: current_offset,
-                peak_extra_bytes,
-                current_file: src.rel_path.clone(),
-            });
-        }
+        emit_compress_event(
+            progress_cb,
+            packed_map.len(),
+            bytes_freed,
+            current_offset,
+            &mut peak_extra_bytes,
+            Some(FileStatus::Done),
+            None,
+            journal.last_synced_record(),
+        );
     }
 
     finalize_zip_index(storage, &packed_map, current_offset)?;

@@ -24,6 +24,8 @@ pub struct ExtractOptions {
     pub lag_window_entries: usize,
     /// Max entries to read & decode concurrently before committing strictly in reverse offset order.
     pub parallel_decode_batch: usize,
+    /// Emit intermediate `Decoding` / `Verifying` progress events before entry completion.
+    pub emit_stage_events: bool,
 }
 
 impl Default for ExtractOptions {
@@ -35,6 +37,7 @@ impl Default for ExtractOptions {
             group_commit_bytes: 0,
             lag_window_entries: 0,
             parallel_decode_batch: 1,
+            emit_stage_events: false,
         }
     }
 }
@@ -48,6 +51,7 @@ impl ExtractOptions {
             group_commit_bytes: 4 * 1024 * 1024, // 4 MiB group commit
             lag_window_entries: 2,               // 2-entry rollback lag window
             parallel_decode_batch: 4,            // 4-way parallel decode
+            emit_stage_events: false,
         }
     }
 }
@@ -72,6 +76,17 @@ pub enum DeletePolicy {
     RecycleBin,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileStatus {
+    #[default]
+    Waiting,
+    Decoding,
+    Verifying,
+    Done,
+    Failed,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProgressEvent {
     pub done: usize,
@@ -84,6 +99,28 @@ pub struct ProgressEvent {
     /// Peak extra disk bytes over initial dataset/archive observed so far.
     pub peak_extra_bytes: u64,
     pub current_file: String,
+    #[serde(default)]
+    pub entry_index: Option<usize>,
+    #[serde(default)]
+    pub file_status: Option<FileStatus>,
+    #[serde(default)]
+    pub failure_reason: Option<String>,
+    #[serde(default)]
+    pub journal_seq: Option<u64>,
+}
+
+pub(crate) fn format_failure_reason(err: &crate::EngineError) -> String {
+    match err {
+        crate::EngineError::Storage(storage::StorageError::CrcMismatch {
+            expected_crc, ..
+        }) => {
+            format!("CRC32 mismatch, expected {expected_crc:08X}")
+        }
+        crate::EngineError::Storage(storage::StorageError::Sha256Mismatch { .. }) => {
+            "SHA-256 mismatch".to_string()
+        }
+        other => other.to_string(),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

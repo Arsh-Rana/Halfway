@@ -511,6 +511,10 @@ impl Journal for FileJournal {
         self.next_seq = 0;
         Ok(())
     }
+
+    fn last_synced_record(&self) -> Option<u64> {
+        self.next_seq.checked_sub(1)
+    }
 }
 
 pub struct FileSourceManager {
