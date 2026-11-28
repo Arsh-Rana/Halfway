@@ -1,5 +1,11 @@
 export type OperationMode = "Safe" | "SpaceSaver" | "MoveOnFinish";
 export type Direction = "extract" | "compress";
+export type FileStatus = "waiting" | "decoding" | "verifying" | "done" | "failed";
+
+export interface FileRowState {
+  status: FileStatus;
+  reason?: string;
+}
 
 export interface JournalEntryMeta {
   index: number;
@@ -20,6 +26,10 @@ export interface ProgressEvent {
   bytes_processed: number;
   peak_extra_bytes: number;
   current_file: string;
+  entry_index?: number | null;
+  file_status?: FileStatus | null;
+  failure_reason?: string | null;
+  journal_seq?: number | null;
 }
 
 export interface DryRunReport {

@@ -30,7 +30,8 @@ pub use formats::{
 };
 pub use modes::{
     enforce_probe_for_mode, format_human_bytes, CompressSummary, DeletePolicy, DryRunReport,
-    ExtractOptions, ExtractSummary, OperationMode, ProgressEvent, RecoveryReport, RecoveryState,
+    ExtractOptions, ExtractSummary, FileStatus, OperationMode, ProgressEvent, RecoveryReport,
+    RecoveryState,
 };
 pub use preview::{preview_archive_nested, PreviewNode};
 pub use reed_solomon::{join_shards, split_into_shards, ReedSolomon};

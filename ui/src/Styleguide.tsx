@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlertTriangle,
   Archive,
@@ -11,8 +12,17 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import { Badge, Button, Card, Mono, ProgressBar, SpaceBar } from "./components";
-import { ProgressEvent } from "./types";
+import {
+  Badge,
+  Button,
+  Card,
+  FileStatusGlyph,
+  JournalIndicator,
+  Mono,
+  ProgressBar,
+  SpaceBar,
+} from "./components";
+import { FileRowState, FileStatus, ProgressEvent } from "./types";
 import { useFoldStore } from "./store";
 
 const NEUTRAL_TOKENS = [
@@ -77,10 +87,54 @@ const MOCK_SPACE_STREAM: Array<ProgressEvent | null> = [
   },
 ];
 
+const MOCK_FILES = [
+  { index: 0, name: "assets/pack-01.pak", size: "412.40 MB" },
+  { index: 1, name: "assets/textures-hd.bin", size: "1.24 GB" },
+  { index: 2, name: "audio/dialogue.ogg", size: "284.10 MB" },
+  { index: 3, name: "bin/fold-core.dll", size: "18.60 MB" },
+  { index: 4, name: "shaders/pbr-cache.spv", size: "96.05 MB" },
+  { index: 5, name: "assets/final-manifest.json", size: "412 KB" },
+];
+
+const INITIAL_ROW_STATES: Record<number, FileRowState> = {
+  0: { status: "done" },
+  1: { status: "verifying" },
+  2: { status: "decoding" },
+  3: { status: "waiting" },
+  4: { status: "failed", reason: "CRC32 mismatch, expected CBF43926" },
+  5: { status: "waiting" },
+};
+
+const STATUS_CYCLE: FileStatus[] = ["waiting", "decoding", "verifying", "done"];
+
 export default function Styleguide() {
   const { theme, toggleTheme } = useFoldStore();
   const [samplePct, setSamplePct] = useState(64);
   const [streamIndex, setStreamIndex] = useState(2);
+  const [rowStates, setRowStates] = useState<Record<number, FileRowState>>(INITIAL_ROW_STATES);
+  const [sgJournalSeq, setSgJournalSeq] = useState<number>(14);
+  const [sgPulseKey, setSgPulseKey] = useState<number>(0);
+  const sgListRef = useRef<HTMLDivElement>(null);
+
+  const sgVirtualizer = useVirtualizer({
+    count: MOCK_FILES.length,
+    getScrollElement: () => sgListRef.current,
+    estimateSize: () => 28,
+    overscan: 4,
+  });
+
+  function stepRowOne() {
+    setRowStates((prev) => {
+      const cur = prev[1]?.status ?? "waiting";
+      const next = STATUS_CYCLE[(STATUS_CYCLE.indexOf(cur) + 1) % STATUS_CYCLE.length];
+      return { ...prev, 1: { status: next } };
+    });
+  }
+
+  function triggerJournalSync() {
+    setSgJournalSeq((n) => n + 1);
+    setSgPulseKey((k) => k + 1);
+  }
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -283,6 +337,70 @@ export default function Styleguide() {
           label="Lag window: 2 entries held"
           readout="35% | 1.82 GB remaining"
         />
+      </Card>
+
+      <Card
+        title="File Status Rows & Journal Footer (28px)"
+        headerRight={
+          <div className="row">
+            <Button size="sm" onClick={stepRowOne}>
+              Step Row #2
+            </Button>
+            <Button size="sm" onClick={triggerJournalSync}>
+              Fsync Journal
+            </Button>
+            <Button size="sm" onClick={() => setRowStates(INITIAL_ROW_STATES)}>
+              Reset
+            </Button>
+          </div>
+        }
+      >
+        <div ref={sgListRef} className="virtual-list" style={{ height: "170px" }}>
+          <div style={{ height: `${sgVirtualizer.getTotalSize()}px`, position: "relative" }}>
+            {sgVirtualizer.getVirtualItems().map((virtualRow) => {
+              const item = MOCK_FILES[virtualRow.index];
+              const st = rowStates[item.index] ?? { status: "waiting" as const };
+              return (
+                <div
+                  key={item.index}
+                  className="virtual-row"
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    width: "100%",
+                    height: `${virtualRow.size}px`,
+                    transform: `translateY(${virtualRow.start}px)`,
+                  }}
+                >
+                  <label className="entry-label">
+                    <FileStatusGlyph status={st.status} />
+                    <input type="checkbox" defaultChecked />
+                    <Mono truncate className="entry-name">
+                      {item.name}
+                    </Mono>
+                  </label>
+                  {st.status === "failed" && st.reason ? (
+                    <span className="entry-reason fold-mono fold-mono--truncate" title={st.reason}>
+                      {st.reason}
+                    </span>
+                  ) : (
+                    <Mono muted className="entry-stage">
+                      {st.status}
+                    </Mono>
+                  )}
+                  <Mono muted className="entry-size">
+                    {item.size}
+                  </Mono>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        <footer className="app-footer">
+          <Mono muted>Hover "Journal" dot to inspect last fsynced sequence</Mono>
+          <JournalIndicator lastRecord={sgJournalSeq} pulseKey={sgPulseKey} />
+        </footer>
       </Card>
 
       <div className="sg-two-col">

@@ -352,6 +352,15 @@ impl Journal for FakeJournal {
         self.backup_lines.lock().unwrap().clear();
         Ok(())
     }
+
+    fn last_synced_record(&self) -> Option<u64> {
+        self.primary_lines
+            .lock()
+            .unwrap()
+            .len()
+            .checked_sub(1)
+            .map(|n| n as u64)
+    }
 }
 
 #[derive(Debug, Clone)]

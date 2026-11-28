@@ -11,7 +11,9 @@ use sha2::Sha256;
 use storage::{Journal, JournalEntryMeta, JournalRecord, Output, SourceManager, Storage};
 
 use crate::error::EngineError;
-use crate::modes::{CompressSummary, DeletePolicy, ExtractSummary, OperationMode, ProgressEvent};
+use crate::modes::{
+    CompressSummary, DeletePolicy, ExtractSummary, FileStatus, OperationMode, ProgressEvent,
+};
 use crate::reed_solomon::{join_shards, split_into_shards, ReedSolomon};
 use crate::safety::{
     check_zip_bomb, compute_crc32, compute_sha256, validate_entry_path, validate_entry_path_or_dir,
@@ -406,6 +408,10 @@ pub fn compress_fold(
                 bytes_processed: current_offset,
                 peak_extra_bytes,
                 current_file: src.rel_path.clone(),
+                entry_index: Some(idx),
+                file_status: Some(FileStatus::Done),
+                failure_reason: None,
+                journal_seq: journal.last_synced_record(),
             });
         }
     }
@@ -717,6 +723,10 @@ pub fn extract_fold(
                 bytes_processed: bytes_extracted,
                 peak_extra_bytes,
                 current_file: e.name.clone(),
+                entry_index: Some(e.index),
+                file_status: Some(FileStatus::Done),
+                failure_reason: None,
+                journal_seq: journal.last_synced_record(),
             });
         }
     }
