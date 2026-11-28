@@ -1,16 +1,16 @@
-# Fold
+# Halfway
 
 **Pack and unpack archives without doubling your disk usage.**
 
-[![CI](https://github.com/Arsh-Rana/fold/actions/workflows/ci.yml/badge.svg)](https://github.com/Arsh-Rana/fold/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/Arsh-Rana/Halfway)](https://github.com/Arsh-Rana/Halfway/releases/latest)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 [![Rust](https://img.shields.io/badge/rust-1.80%2B-orange.svg)](https://www.rust-lang.org/)
 
-> **Status: alpha on Windows desktop; scaffold on Android & worker formats.** The core Rust crates (`fold-storage`, `fold-engine`, `fold-worker`, `fold-cli`) pass all 41 workspace tests plus 1 `src-tauri` command-layer end-to-end test, covering reverse ZIP extraction, verify-then-delete ZIP compression, native `.fold`, `.tar.gz`, Windows MotW propagation, nested preview, differential checks, and `FakeWorld` crash-injection loops. Desktop packaging (`cargo tauri build`) is verified on Windows 11 x64 (`Fold_0.1.0_x64-setup.exe`, unsigned); Android (`fold-api34` emulator, `9/9` instrumented tests) has not run on physical Android hardware yet, and external C/C++ worker decoders (`7z`, `rar`, `cab`, etc.) remain unlinked.
+> **Status: Alpha on Windows desktop; Scaffold on Android & worker formats.** Halfway's core Rust crates (`fold-storage`, `fold-engine`, `fold-worker`, `fold-cli`) pass all 41 workspace tests plus 4 `src-tauri` tests, covering reverse ZIP extraction, verify-then-delete ZIP compression, native `.fold`, `.tar.gz`, Windows MotW propagation, nested preview, differential checks, and `FakeWorld` crash-injection loops. Desktop packaging (`Halfway_0.5.0_x64-setup.exe`, unsigned) is verified on Windows 11 x64; Android (`Halfway-0.5.0-release.apk`, `12.98 MiB`) has been tested on the `fold-api34` emulator (`9/9` instrumented tests) but not yet on physical Android hardware, and external C/C++ worker decoders (`7z`, `rar`, `cab`, etc.) remain unlinked.
 
-## Why Fold Exists
+## Why Halfway Exists
 
-Standard archivers require extra disk headroom up to the full extracted or compressed copy: unpacking an archive leaves both the archive and all extracted files on disk until you delete the archive, and packing a folder keeps both copies until the archive finishes. Fold frees space incrementally during both operations using a crash-safe, checksummed redundant journal, trading per-entry `fsync` time for bounded peak disk overhead.
+Standard archivers require extra disk headroom up to the full extracted or compressed copy: unpacking an archive leaves both the archive and all extracted files on disk until you delete the archive, and packing a folder keeps both copies until the archive finishes. Halfway frees space incrementally during both operations using a crash-safe, checksummed redundant journal, trading per-entry `fsync` time (batched via 4 MiB group commit and 4-way parallel decode) for bounded peak disk overhead.
 
 ![Fold vs Standard Extract Disk Usage (64 MB and 2.00 GB Measured at 50 ms)](docs/assets/benchmark_disk_usage.png)
 
@@ -91,8 +91,9 @@ Full component, journal state-machine, and crash-recovery diagrams live in [docs
 | Recycle-bin delete option | **Scaffold** | Moves to `.fold_recycle/` dir; native OS Trash API planned |
 | Magic-bytes format detector, batch queue, low-storage advisor | **Done** | Unit tests |
 | Sandboxed worker IPC protocol & path/network isolation | **Scaffold** | Sandbox policy unit test; external decoders not linked |
-| Tauri 2 + React + TS desktop UI | **Alpha** | Tested on Windows 11 x64 (`cargo tauri dev`, NSIS `.exe` + `.msi` clean-profile install & round-trip); macOS/Linux bundles untested — see [docs/INSTALL.md](docs/INSTALL.md) |
-| Android SAF FD + ForegroundService + Intents | **Scaffold** | Tested on Android 14 API 34 `x86_64` emulator (`fold-api34`: `9/9` `androidTest` + `am kill`/`force-stop` chaos + `360/412 px` UI); no real Android device, SD card, USB OTG, or cloud provider tested yet — see [docs/ANDROID_TEST_PLAN.md](docs/ANDROID_TEST_PLAN.md) |
+| Tauri 2 + React + TS desktop UI (`Halfway.exe`) | **Alpha** | Tested on Windows 11 x64 (`cargo tauri dev`, NSIS `Halfway_0.5.0_x64-setup.exe` + `.msi`, 4 MiB group commit + 40 ms UI throttle); macOS/Linux bundles untested — see [docs/INSTALL.md](docs/INSTALL.md) |
+| Android SAF FD + ForegroundService + Intents | **Scaffold** | `12.98 MiB` signed release APK; stops cleanly when closed from Recents (`START_NOT_STICKY`); tested on `fold-api34` emulator (`9/9` `androidTest` + `am kill`/`force-stop` chaos + `360/412 px` UI); real Android devices untested — see [docs/ANDROID_TEST_PLAN.md](docs/ANDROID_TEST_PLAN.md) |
+| In-app GitHub Releases updater | **Done** | Checks `Arsh-Rana/Halfway` releases with HTTPS/host allowlists (`updater.rs`, `FoldUpdater.kt`); 3 unit tests pass; live phone upgrade unverified |
 | External C/C++ parsers (`rar`, `7z`, `tar.zst`, `cab`, `lzh`, `wim`, `dar`) | **Planned** | Policy table defined only |
 | OS Keystore integration (Windows Credential Manager / Android Keystore) | **Planned** | `PasswordStore` trait only |
 
@@ -103,13 +104,16 @@ Full component, journal state-machine, and crash-recovery diagrams live in [docs
 
 ## Install & Usage
 
-### Install CLI or Desktop Build
+### Prebuilt Installers (`v0.5.0`)
+Download the latest Windows installers (`Halfway_0.5.0_x64-setup.exe`, `.msi`), Android APK (`Halfway-0.5.0-release.apk`, `12.98 MiB`), and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Arsh-Rana/Halfway/releases/latest). See [docs/INSTALL.md](docs/INSTALL.md) for the unsigned Windows SmartScreen notice.
+
+### Install CLI via Cargo
 ```bash
 # Install CLI directly from GitHub:
-cargo install --git https://github.com/Arsh-Rana/fold fold-cli
+cargo install --git https://github.com/Arsh-Rana/Halfway fold-cli
 ```
 
-Windows desktop installers (`Fold_0.1.0_x64-setup.exe` and `.msi`) are built via `cargo tauri build`; see [docs/INSTALL.md](docs/INSTALL.md) for the unsigned SmartScreen prompt details. Tagged prebuilt release archives and `crates.io` publication are pending.
+`crates.io` publication is pending.
 
 ### Build from Source & Quick Examples
 ```bash
