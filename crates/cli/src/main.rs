@@ -1,7 +1,7 @@
 use engine::{
-    compress_zip, detect_format, dry_run_extract, enforce_probe_for_mode, extract_zip,
+    compress_zip, detect_format, dry_run_extract, enforce_probe_for_mode, extract_zip_with_options,
     resume_compress_zip, resume_extract_zip, salvage_local_headers, verify_only_extract,
-    DeletePolicy, OperationMode, SafetyPolicy,
+    DeletePolicy, ExtractOptions, OperationMode, SafetyPolicy,
 };
 use std::path::PathBuf;
 use storage::{probe_space_saver_support, DirOutput, FileJournal, FileSourceManager, FileStorage};
@@ -51,6 +51,7 @@ fn main() {
             let storage = FileStorage::open(&p).expect("Failed to open archive");
             let report =
                 dry_run_extract(&storage, &SafetyPolicy::default()).expect("Dry run failed");
+            println!("{}", report.preflight_summary);
             println!("{}", serde_json::to_string_pretty(&report).unwrap());
         }
         "verify" if args.len() >= 3 => {
@@ -96,14 +97,20 @@ fn main() {
                     ev.done, ev.total, ev.current_file, ev.bytes_freed
                 );
             };
-            let summary = extract_zip(
+            let opts = if args.iter().any(|a| a == "--fast") {
+                ExtractOptions::fast(mode)
+            } else {
+                ExtractOptions {
+                    mode,
+                    ..ExtractOptions::default()
+                }
+            };
+            let summary = extract_zip_with_options(
                 &mut storage,
                 &mut output,
                 &mut journal,
-                mode,
-                &SafetyPolicy::default(),
+                &opts,
                 None,
-                false,
                 None,
                 Some(&mut on_progress),
             )

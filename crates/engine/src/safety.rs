@@ -1,9 +1,10 @@
 use crate::error::EngineError;
 use crc32fast::Hasher;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Component, PathBuf};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SafetyPolicy {
     pub max_file_count: usize,
     pub max_total_size: u64,

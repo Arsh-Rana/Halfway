@@ -22,11 +22,17 @@ export interface ProgressEvent {
 
 export interface DryRunReport {
   file_count: number;
+  archive_bytes: number;
   total_uncompressed: number;
   total_compressed: number;
   unsafe_paths: string[];
   space_needed_safe: number;
   space_needed_space_saver: number;
+  needs_extra_free_bytes: number;
+  peak_bytes_space_saver: number;
+  peak_bytes_normal: number;
+  saves_bytes_vs_normal: number;
+  preflight_summary: string;
 }
 
 export interface FormatCapabilities {

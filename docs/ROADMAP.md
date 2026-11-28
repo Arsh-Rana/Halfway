@@ -3,7 +3,7 @@
 | # | Milestone | Status | Notes |
 |---|---|---|---|
 | 1 | Engine core, extract (ZIP stored) + `FakeWorld` crash tests + bad-CRC + zip-slip | **Done** | Tested at every I/O operation |
-| 2 | Real ZIP extract: Central Directory, Deflate, UTF-8 names, ZIP64 | **In Progress** | Deflate + UTF-8 tested; ZIP64 >4 GiB fixture untested |
+| 2 | Real ZIP extract: Central Directory, Deflate, UTF-8 names, ZIP64, bit-3 Data Descriptors | **Done** | Deflate + UTF-8 + >4 GiB sparse ZIP64 + bit-3 tested |
 | 3 | Engine core, compress (ZIP): verify-then-delete, journal, resume, crash tests | **Done** | Tested at every I/O operation + proptest |
 | 4 | Modes & tools: Safe / Space-saver / Move-on-finish, dry-run, verify-only, selective extract, SHA-256 dedup | **Done** | Implemented and unit/integration tested |
 | 5 | More formats: `.tar.gz`, `.tar.zst`, `.7z`, `.rar`, hole punching, sandboxed worker | **In Progress** | `.tar.gz`, format matrix, and worker IPC done; external C/C++ drivers pending |

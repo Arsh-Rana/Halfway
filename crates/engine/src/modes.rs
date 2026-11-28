@@ -1,3 +1,4 @@
+use crate::safety::SafetyPolicy;
 use serde::{Deserialize, Serialize};
 use storage::SpaceSaverProbeResult;
 
@@ -10,6 +11,45 @@ pub enum OperationMode {
     SpaceSaver,
     /// Archive deleted only after everything is extracted and verified / Sources deleted only after full archive finalized.
     MoveOnFinish,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtractOptions {
+    pub mode: OperationMode,
+    pub policy: SafetyPolicy,
+    pub enable_dedup: bool,
+    /// Flush journal + storage truncate every `group_commit_bytes` (0 = sync every entry).
+    pub group_commit_bytes: u64,
+    /// Number of verified entries kept un-truncated behind the head so a bad entry rolls back cleanly.
+    pub lag_window_entries: usize,
+    /// Max entries to read & decode concurrently before committing strictly in reverse offset order.
+    pub parallel_decode_batch: usize,
+}
+
+impl Default for ExtractOptions {
+    fn default() -> Self {
+        Self {
+            mode: OperationMode::Safe,
+            policy: SafetyPolicy::default(),
+            enable_dedup: false,
+            group_commit_bytes: 0,
+            lag_window_entries: 0,
+            parallel_decode_batch: 1,
+        }
+    }
+}
+
+impl ExtractOptions {
+    pub fn fast(mode: OperationMode) -> Self {
+        Self {
+            mode,
+            policy: SafetyPolicy::default(),
+            enable_dedup: false,
+            group_commit_bytes: 4 * 1024 * 1024, // 4 MiB group commit
+            lag_window_entries: 2,               // 2-entry rollback lag window
+            parallel_decode_batch: 4,            // 4-way parallel decode
+        }
+    }
 }
 
 /// Checks probe results before enabling Space-saver: disables Space-saver and falls back to Safe
@@ -45,11 +85,33 @@ pub struct ProgressEvent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DryRunReport {
     pub file_count: usize,
+    pub archive_bytes: u64,
     pub total_uncompressed: u64,
     pub total_compressed: u64,
     pub unsafe_paths: Vec<String>,
     pub space_needed_safe: u64,
     pub space_needed_space_saver: u64,
+    pub needs_extra_free_bytes: u64,
+    pub peak_bytes_space_saver: u64,
+    pub peak_bytes_normal: u64,
+    pub saves_bytes_vs_normal: u64,
+    pub preflight_summary: String,
+}
+
+pub fn format_human_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.2} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{} B", bytes)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
