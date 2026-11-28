@@ -1,0 +1,41 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+*.fold-journal
+
+# Local toolchain (kept off C: drive)
+/.toolchain/
+
+# Node / UI
+node_modules/
+dist/
+ui/dist/
+ui/node_modules/
+
+# Tauri / Desktop
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Android / Gradle / Keystores
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore
+local.properties
+build/
+.gradle/
+src-tauri/gen/android/app/build/
+
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Environment & Secrets
+.env
+.env.*
+*.pem
+*.key
