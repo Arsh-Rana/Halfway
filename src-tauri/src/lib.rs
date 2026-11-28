@@ -1250,11 +1250,16 @@ mod commands {
 
         let last_metrics = Arc::new(Mutex::new((0usize, 0usize, 0u64)));
         let metrics_ref = last_metrics.clone();
+        let mut last_emit = std::time::Instant::now() - std::time::Duration::from_millis(50);
         let mut emit_progress = |ev: ProgressEvent| {
             if let Ok(mut m) = metrics_ref.lock() {
                 *m = (ev.done, ev.total, ev.bytes_freed);
             }
-            emit_progress_global(&ev);
+            let force = ev.done == 0 || ev.done >= ev.total || ev.failure_reason.is_some();
+            if force || last_emit.elapsed() >= std::time::Duration::from_millis(40) {
+                last_emit = std::time::Instant::now();
+                emit_progress_global(&ev);
+            }
         };
 
         let detected_fmt = engine::detect_format(storage.as_ref()).map_err(|e| e.to_string())?;
@@ -1272,13 +1277,8 @@ mod commands {
         } else {
             match detected_fmt {
                 ArchiveFormat::Zip => {
-                    let opts = ExtractOptions {
-                        mode: effective_mode,
-                        policy: SafetyPolicy::default(),
-                        enable_dedup,
-                        emit_stage_events: true,
-                        ..Default::default()
-                    };
+                    let mut opts = ExtractOptions::fast(effective_mode);
+                    opts.enable_dedup = enable_dedup;
                     extract_zip_with_options(
                         storage.as_mut(),
                         output.as_mut(),
@@ -1319,6 +1319,21 @@ mod commands {
         match run_res {
             Ok(summary) => {
                 if !summary.cancelled {
+                    if effective_mode != OperationMode::Safe {
+                        emit_progress_global(&ProgressEvent {
+                            done: summary.total_entries,
+                            total: summary.total_entries,
+                            bytes_freed: summary.bytes_freed,
+                            bytes_left: 0,
+                            bytes_processed: summary.bytes_extracted,
+                            peak_extra_bytes: 0,
+                            current_file: String::new(),
+                            entry_index: None,
+                            file_status: None,
+                            failure_reason: None,
+                            journal_seq: None,
+                        });
+                    }
                     clear_active_job(app);
                     #[cfg(target_os = "android")]
                     android_saf::notify_finished(false);
@@ -1460,11 +1475,16 @@ mod commands {
 
         let last_metrics = Arc::new(Mutex::new((0usize, 0usize, 0u64)));
         let metrics_ref = last_metrics.clone();
+        let mut last_emit = std::time::Instant::now() - std::time::Duration::from_millis(50);
         let mut emit_progress = |ev: ProgressEvent| {
             if let Ok(mut m) = metrics_ref.lock() {
                 *m = (ev.done, ev.total, ev.bytes_freed);
             }
-            emit_progress_global(&ev);
+            let force = ev.done == 0 || ev.done >= ev.total || ev.failure_reason.is_some();
+            if force || last_emit.elapsed() >= std::time::Duration::from_millis(40) {
+                last_emit = std::time::Instant::now();
+                emit_progress_global(&ev);
+            }
         };
 
         let run_res = if is_resume {
