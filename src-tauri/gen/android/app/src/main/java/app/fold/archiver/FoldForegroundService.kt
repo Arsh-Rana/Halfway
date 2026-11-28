@@ -140,11 +140,11 @@ class FoldForegroundService : Service() {
                 if (existing == null) {
                     val channel = NotificationChannel(
                         CHANNEL_ID,
-                        "Fold Archive Operations",
+                        "Halfway Archive Operations",
                         NotificationManager.IMPORTANCE_LOW,
                     ).apply {
                         setShowBadge(false)
-                        description = "Progress and pause/cancel controls for active Fold archive jobs"
+                        description = "Progress and pause/cancel controls for active Halfway archive jobs"
                     }
                     manager.createNotificationChannel(channel)
                 }
@@ -304,9 +304,9 @@ class FoldForegroundService : Service() {
             ensureChannel(context)
             val paused = currentState == "paused"
             val title = if (paused) {
-                "Fold paused · $currentArchiveName"
+                "Halfway paused · $currentArchiveName"
             } else {
-                "Fold · $currentArchiveName"
+                "Halfway · $currentArchiveName"
             }
             val progressLine = if (lastTotal > 0) {
                 "$lastDone/$lastTotal files · ${formatHumanBytes(lastBytesFreed)} freed"

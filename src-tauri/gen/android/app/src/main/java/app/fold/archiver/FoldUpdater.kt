@@ -21,7 +21,7 @@ object FoldUpdater {
         if (!parsed.protocol.equals("https", ignoreCase = true)) return false
         val host = parsed.host.lowercase()
         if (host == "github.com") {
-            return parsed.path.startsWith("/Arsh-Rana/fold/")
+            return parsed.path.startsWith("/Arsh-Rana/Halfway/")
         }
         return host == "objects.githubusercontent.com" ||
             host == "release-assets.githubusercontent.com"
@@ -30,14 +30,14 @@ object FoldUpdater {
     private fun openFollowedConnection(initialUrl: String, acceptHeader: String?): HttpURLConnection {
         var currentUrl = initialUrl
         for (hop in 0 until 6) {
-            if (!isTrustedHttpsUrl(currentUrl) && !(hop == 0 && currentUrl.startsWith("https://api.github.com/repos/Arsh-Rana/fold/"))) {
+            if (!isTrustedHttpsUrl(currentUrl) && !(hop == 0 && currentUrl.startsWith("https://api.github.com/repos/Arsh-Rana/Halfway/"))) {
                 throw SecurityException("Refused untrusted HTTPS host: $currentUrl")
             }
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
-                setRequestProperty("User-Agent", "Fold-Android/${BuildConfig.VERSION_NAME}")
+                setRequestProperty("User-Agent", "Halfway-Android/${BuildConfig.VERSION_NAME}")
                 if (acceptHeader != null) {
                     setRequestProperty("Accept", acceptHeader)
                 }
@@ -136,7 +136,7 @@ object FoldUpdater {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(permIntent)
-            return "NEEDS_PERMISSION: Allow 'Install unknown apps' for Fold in Android Settings, then tap Install update again."
+            return "NEEDS_PERMISSION: Allow 'Install unknown apps' for Halfway in Android Settings, then tap Install update again."
         }
 
         val apkUri = FileProvider.getUriForFile(
