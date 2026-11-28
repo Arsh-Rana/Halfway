@@ -298,26 +298,26 @@ export default function Styleguide() {
         <div className="sg-type-list">
           <div className="sg-type-row">
             <Mono muted>20px</Mono>
-            <span style={{ fontSize: "var(--text-xl)", fontWeight: 600 }}>
+            <span style={{ fontSize: "var(--text-xl)", fontWeight: 500 }}>
               ubuntu-24.04-desktop.zip
             </span>
           </div>
           <div className="sg-type-row">
             <Mono muted>16px</Mono>
-            <span style={{ fontSize: "var(--text-lg)", fontWeight: 600 }}>
+            <span style={{ fontSize: "var(--text-lg)", fontWeight: 500 }}>
               142 entries verified, 2.40 GB freed
             </span>
           </div>
           <div className="sg-type-row">
             <Mono muted>14px</Mono>
             <span style={{ fontSize: "var(--text-md)" }}>
-              Truncates archive after fsync and atomic rename.
+              Truncates archive after fsync and atomic rename
             </span>
           </div>
           <div className="sg-type-row">
             <Mono muted>13px</Mono>
             <span style={{ fontSize: "var(--text-sm)", color: "var(--text-secondary)" }}>
-              SHA-256 and CRC32 verified against central directory metadata.
+              SHA-256 and CRC32 verified against central directory metadata
             </span>
           </div>
           <div className="sg-type-row">
@@ -346,10 +346,10 @@ export default function Styleguide() {
             Safe Mode
           </Button>
           <Button variant="caution" icon={<AlertTriangle size={16} strokeWidth={1.5} />}>
-            Move on Finish
+            Space-saver
           </Button>
           <Button variant="destructive" icon={<X size={16} strokeWidth={1.5} />}>
-            Space-saver
+            Move-on-finish
           </Button>
           <Button variant="ghost">Cancel</Button>
           <Button size="sm" icon={<RotateCcw size={16} strokeWidth={1.5} />}>
@@ -378,7 +378,7 @@ export default function Styleguide() {
       </Card>
 
       <Card
-        title="SpaceBar (Mock Event Stream)"
+        title="SpaceBar (Live Stream Playback)"
         headerRight={
           <div className="row">
             <Mono muted>{`Event ${streamIndex}/${MOCK_SPACE_STREAM.length - 1}`}</Mono>
@@ -496,7 +496,7 @@ export default function Styleguide() {
           </div>
         </div>
         <footer className="app-footer">
-          <Mono muted>Hover "Journal" dot to inspect last fsynced sequence</Mono>
+          <Mono muted>Hover “Journal” dot to inspect last fsynced sequence</Mono>
           <JournalIndicator lastRecord={sgJournalSeq} pulseKey={sgPulseKey} />
         </footer>
       </Card>
@@ -618,10 +618,10 @@ export default function Styleguide() {
 
       <div className="sg-two-col">
         <Card title="Safe Notice" tone="safe" compact>
-          <span className="body-sm">Archive unmodified. 4.12 GB verified.</span>
+          <span className="body-sm">Archive unmodified: 4.12 GB verified</span>
         </Card>
         <Card title="Destructive Notice" tone="destructive" compact>
-          <span className="body-sm">Source files deleted after read-back check.</span>
+          <span className="body-sm">Source files deleted after read-back check</span>
         </Card>
       </div>
     </div>

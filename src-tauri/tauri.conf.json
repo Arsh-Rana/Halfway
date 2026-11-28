@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Fold — Space-Saving Archiver",
+        "title": "Fold: Space-Saving Archiver",
         "width": 1024,
         "height": 720,
         "resizable": true

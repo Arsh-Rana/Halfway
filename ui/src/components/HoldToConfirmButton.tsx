@@ -153,10 +153,10 @@ export function HoldToConfirmButton({
       <span
         className="fold-hold-btn__fill"
         style={{
-          width: holding ? "100%" : "0%",
+          clipPath: holding ? "inset(0 0% 0 0)" : "inset(0 100% 0 0)",
           transition: holding
-            ? `width ${holdMs}ms linear`
-            : "width 120ms var(--ease-out)",
+            ? `clip-path ${holdMs}ms linear`
+            : "clip-path var(--duration-fast) var(--ease-out)",
         }}
         aria-hidden="true"
       >
