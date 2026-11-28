@@ -23,6 +23,10 @@ object FoldUpdater {
         if (host == "github.com") {
             return parsed.path.startsWith("/Arsh-Rana/Halfway/")
         }
+        if (host == "api.github.com") {
+            return parsed.path.startsWith("/repos/Arsh-Rana/Halfway/") ||
+                parsed.path.startsWith("/repositories/")
+        }
         return host == "objects.githubusercontent.com" ||
             host == "release-assets.githubusercontent.com"
     }
@@ -30,7 +34,7 @@ object FoldUpdater {
     private fun openFollowedConnection(initialUrl: String, acceptHeader: String?): HttpURLConnection {
         var currentUrl = initialUrl
         for (hop in 0 until 6) {
-            if (!isTrustedHttpsUrl(currentUrl) && !(hop == 0 && currentUrl.startsWith("https://api.github.com/repos/Arsh-Rana/Halfway/"))) {
+            if (!isTrustedHttpsUrl(currentUrl)) {
                 throw SecurityException("Refused untrusted HTTPS host: $currentUrl")
             }
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
