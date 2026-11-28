@@ -41,8 +41,8 @@ body {
 .brand h1 {
   margin: 0;
   font-size: var(--text-xl);
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-weight: 500;
+  text-wrap: balance;
 }
 
 .tabs {
@@ -107,7 +107,7 @@ body {
 .fold-card__title {
   margin: 0;
   font-size: var(--text-lg);
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-primary);
 }
 
@@ -145,6 +145,10 @@ body {
 .fold-btn:hover:not(:disabled) {
   border-color: var(--border-strong);
   background-color: var(--bg-subtle);
+}
+
+.fold-btn:active:not(:disabled) {
+  background-color: var(--bg-inset);
 }
 
 .fold-btn:focus-visible {
@@ -311,8 +315,10 @@ body {
 }
 
 .fold-progress__fill {
+  width: 100%;
   height: 100%;
-  transition: width var(--duration-normal) var(--ease-out);
+  transform-origin: left center;
+  transition: transform var(--duration-normal) var(--ease-out);
 }
 
 .fold-progress__fill--accent {
@@ -498,14 +504,14 @@ input[type="checkbox"]:focus-visible {
 .fold-journal__dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
+  border-radius: 2px;
   border: 1px solid var(--border-strong);
   background-color: transparent;
   flex-shrink: 0;
 }
 
 .fold-journal__dot--pulse {
-  animation: fold-journal-pulse 450ms var(--ease-out) 1;
+  animation: fold-journal-pulse var(--duration-normal) var(--ease-out) 1;
 }
 
 @keyframes fold-journal-pulse {
@@ -602,7 +608,7 @@ input[type="checkbox"]:focus-visible {
 
 .fold-hold-btn__fill {
   position: absolute;
-  inset: 0 auto 0 0;
+  inset: 0;
   z-index: 1;
   overflow: hidden;
   background-color: var(--destructive);
@@ -810,9 +816,9 @@ input[type="checkbox"]:focus-visible {
   background-color: var(--bg-canvas);
 }
 
-/* Resume Card (slide in once from top over 200ms) */
+/* Resume Card (slide in once from top over 180ms) */
 .fold-resume-card {
-  animation: fold-slide-down 200ms var(--ease-out) 1;
+  animation: fold-slide-down var(--duration-normal) var(--ease-out) 1;
 }
 
 @keyframes fold-slide-down {
@@ -982,7 +988,7 @@ input[type="checkbox"]:focus-visible {
 .fold-spacebar__seg {
   height: 100%;
   flex-shrink: 0;
-  transition: width 150ms linear;
+  transition: background-color var(--duration-fast) var(--ease-out);
 }
 
 .fold-spacebar__seg--extracted {

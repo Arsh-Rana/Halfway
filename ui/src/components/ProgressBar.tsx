@@ -33,7 +33,7 @@ export function ProgressBar({
       >
         <div
           className={`fold-progress__fill fold-progress__fill--${tone}`}
-          style={{ width: `${clamped}%` }}
+          style={{ transform: `scaleX(${clamped / 100})` }}
         />
       </div>
     </div>

@@ -119,7 +119,7 @@ export function ResumeCard({
             Resume
           </Button>
           <Button size="sm" disabled={disabled} onClick={onStopAndKeep}>
-            Stop and keep what's done
+            Stop and keep what’s done
           </Button>
         </div>
       )}
