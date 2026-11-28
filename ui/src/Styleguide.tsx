@@ -16,6 +16,7 @@ import {
   Badge,
   Button,
   Card,
+  DropZone,
   FileStatusGlyph,
   HoldToConfirmButton,
   JournalIndicator,
@@ -23,8 +24,16 @@ import {
   Mono,
   ProgressBar,
   SpaceBar,
+  detectMagicFromBytes,
 } from "./components";
-import { FileRowState, FileStatus, OperationMode, ProgressEvent, SpaceSaverProbeResult } from "./types";
+import {
+  DroppedItemInfo,
+  FileRowState,
+  FileStatus,
+  OperationMode,
+  ProgressEvent,
+  SpaceSaverProbeResult,
+} from "./types";
 import { useFoldStore } from "./store";
 
 const NEUTRAL_TOKENS = [
@@ -120,7 +129,53 @@ export default function Styleguide() {
   const [previewReduced, setPreviewReduced] = useState<boolean>(false);
   const [sgMode, setSgMode] = useState<OperationMode>("Safe");
   const [simulateCow, setSimulateCow] = useState<boolean>(false);
+  const [sgDropped, setSgDropped] = useState<DroppedItemInfo[]>([]);
   const sgListRef = useRef<HTMLDivElement>(null);
+
+  async function handleStyleguideDrop(files: FileList) {
+    const next: DroppedItemInfo[] = [];
+    for (const f of Array.from(files)) {
+      const head = new Uint8Array(await f.slice(0, 32).arrayBuffer());
+      const magic = detectMagicFromBytes(head, f.name, f.size);
+      next.push({
+        path: f.name,
+        name: f.name,
+        kind: magic.isArchive ? "archive" : "file",
+        detected_type: magic.type,
+        size: f.size,
+        accepted: magic.isArchive ? magic.canExtract : magic.rejectionReason === null,
+        rejection_reason: magic.rejectionReason,
+      });
+    }
+    setSgDropped(next);
+  }
+
+  function simulateSampleDrop() {
+    const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]);
+    const uhaBytes = new Uint8Array([0x55, 0x48, 0x41, 0x04, 0x00]);
+    const zipMagic = detectMagicFromBytes(zipBytes, "dataset-v2.dat", 6_900_000_000);
+    const uhaMagic = detectMagicFromBytes(uhaBytes, "legacy-pack.uha", 42_000_000);
+    setSgDropped([
+      {
+        path: "dataset-v2.dat",
+        name: "dataset-v2.dat",
+        kind: "archive",
+        detected_type: zipMagic.type,
+        size: 6_900_000_000,
+        accepted: zipMagic.canExtract,
+        rejection_reason: zipMagic.rejectionReason,
+      },
+      {
+        path: "legacy-pack.uha",
+        name: "legacy-pack.uha",
+        kind: "archive",
+        detected_type: uhaMagic.type,
+        size: 42_000_000,
+        accepted: uhaMagic.canExtract,
+        rejection_reason: uhaMagic.rejectionReason,
+      },
+    ]);
+  }
 
   const mockProbe: SpaceSaverProbeResult | null = simulateCow
     ? {
@@ -418,6 +473,46 @@ export default function Styleguide() {
           <Mono muted>Hover "Journal" dot to inspect last fsynced sequence</Mono>
           <JournalIndicator lastRecord={sgJournalSeq} pulseKey={sgPulseKey} />
         </footer>
+      </Card>
+
+      <Card
+        title="DropZone (Empty State & Magic Byte Detection)"
+        headerRight={
+          <div className="row">
+            <Button size="sm" onClick={simulateSampleDrop}>
+              Simulate Drop
+            </Button>
+            {sgDropped.length > 0 && (
+              <Button size="sm" variant="ghost" onClick={() => setSgDropped([])}>
+                Clear
+              </Button>
+            )}
+          </div>
+        }
+      >
+        <DropZone onFilesSelected={(files) => void handleStyleguideDrop(files)} />
+        {sgDropped.length > 0 && (
+          <div className="dropped-list">
+            {sgDropped.map((item) => (
+              <div key={item.name} className="dropped-row">
+                <Mono truncate className="dropped-row__name">
+                  {item.name}
+                </Mono>
+                <Mono muted className="dropped-row__type">
+                  {item.detected_type}
+                </Mono>
+                {!item.accepted && item.rejection_reason && (
+                  <span className="dropped-row__reason fold-mono fold-mono--truncate">
+                    {item.rejection_reason}
+                  </span>
+                )}
+                <Mono muted className="dropped-row__size">
+                  {`${(item.size / 1_000_000).toFixed(1)} MB`}
+                </Mono>
+              </div>
+            ))}
+          </div>
+        )}
       </Card>
 
       <Card

@@ -73,6 +73,32 @@ export interface ArchiveOverview {
   space_saver_probe?: SpaceSaverProbeResult | null;
 }
 
+export interface DroppedItemInfo {
+  path: string;
+  name: string;
+  kind: "archive" | "directory" | "file";
+  detected_type: string;
+  size: number;
+  accepted: boolean;
+  rejection_reason: string | null;
+}
+
+export interface CompressDryRunInfo {
+  file_count: number;
+  total_source_bytes: number;
+  peak_bytes_space_saver: number;
+  peak_bytes_normal: number;
+  summary: string;
+}
+
+export interface DropInspectionResult {
+  items: DroppedItemInfo[];
+  suggested_direction: Direction;
+  overview: ArchiveOverview | null;
+  compress_dry_run: CompressDryRunInfo | null;
+  space_saver_probe: SpaceSaverProbeResult | null;
+}
+
 export type RecoveryState =
   | "Fresh"
   | "Finished"

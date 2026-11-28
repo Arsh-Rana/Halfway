@@ -29,6 +29,279 @@ pub struct ArchiveOverview {
     pub space_saver_probe: Option<SpaceSaverProbeResult>,
 }
 
+#[derive(serde::Serialize)]
+pub struct DroppedItemInfo {
+    pub path: String,
+    pub name: String,
+    pub kind: String,
+    pub detected_type: String,
+    pub size: u64,
+    pub accepted: bool,
+    pub rejection_reason: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+pub struct CompressDryRunInfo {
+    pub file_count: usize,
+    pub total_source_bytes: u64,
+    pub peak_bytes_space_saver: u64,
+    pub peak_bytes_normal: u64,
+    pub summary: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct DropInspectionResult {
+    pub items: Vec<DroppedItemInfo>,
+    pub suggested_direction: String,
+    pub overview: Option<ArchiveOverview>,
+    pub compress_dry_run: Option<CompressDryRunInfo>,
+    pub space_saver_probe: Option<SpaceSaverProbeResult>,
+}
+
+fn walk_dir_stats(dir: &std::path::Path) -> (usize, u64) {
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    if let Ok(read_dir) = std::fs::read_dir(dir) {
+        for entry in read_dir.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let (f, b) = walk_dir_stats(&p);
+                files += f;
+                bytes = bytes.saturating_add(b);
+            } else if p.is_file() {
+                files += 1;
+                bytes = bytes.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0));
+            }
+        }
+    }
+    (files, bytes)
+}
+
+fn has_archive_extension(path: &std::path::Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "zip"
+            | "zipx"
+            | "fold"
+            | "7z"
+            | "rar"
+            | "rev"
+            | "gz"
+            | "tgz"
+            | "zst"
+            | "tzst"
+            | "cab"
+            | "lzh"
+            | "arj"
+            | "arc"
+            | "zoo"
+            | "pak"
+            | "sit"
+            | "sitx"
+            | "ace"
+            | "pea"
+            | "dar"
+            | "wim"
+            | "uha"
+    )
+}
+
+#[tauri::command]
+pub fn inspect_dropped_paths(paths: Vec<String>) -> Result<DropInspectionResult, String> {
+    let mut items = Vec::with_capacity(paths.len());
+    let mut first_archive_path: Option<String> = None;
+    let mut compress_files = 0usize;
+    let mut compress_bytes = 0u64;
+    let mut probe_candidate_dir: Option<PathBuf> = None;
+
+    for raw_path in paths {
+        let p = PathBuf::from(&raw_path);
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| raw_path.clone());
+
+        if !p.exists() {
+            items.push(DroppedItemInfo {
+                path: raw_path,
+                name,
+                kind: "file".into(),
+                detected_type: "Missing".into(),
+                size: 0,
+                accepted: false,
+                rejection_reason: Some("Path does not exist".into()),
+            });
+            continue;
+        }
+
+        if p.is_dir() {
+            let (fcount, total_size) = walk_dir_stats(&p);
+            let accepted = fcount > 0;
+            if accepted && probe_candidate_dir.is_none() {
+                probe_candidate_dir = Some(p.clone());
+            }
+            if accepted {
+                compress_files += fcount;
+                compress_bytes = compress_bytes.saturating_add(total_size);
+            }
+            items.push(DroppedItemInfo {
+                path: raw_path,
+                name,
+                kind: "directory".into(),
+                detected_type: "Directory".into(),
+                size: total_size,
+                accepted,
+                rejection_reason: if accepted {
+                    None
+                } else {
+                    Some("Folder is empty".into())
+                },
+            });
+            continue;
+        }
+
+        let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+        if size == 0 {
+            items.push(DroppedItemInfo {
+                path: raw_path,
+                name,
+                kind: "file".into(),
+                detected_type: "Empty".into(),
+                size: 0,
+                accepted: false,
+                rejection_reason: Some("File is empty (0 bytes)".into()),
+            });
+            continue;
+        }
+
+        let storage = match FileStorage::open(&p) {
+            Ok(s) => s,
+            Err(e) => {
+                items.push(DroppedItemInfo {
+                    path: raw_path,
+                    name,
+                    kind: "file".into(),
+                    detected_type: "Unreadable".into(),
+                    size,
+                    accepted: false,
+                    rejection_reason: Some(format!("Cannot open file: {}", e)),
+                });
+                continue;
+            }
+        };
+
+        let fmt = detect_format(&storage).unwrap_or(ArchiveFormat::Unknown);
+        if fmt != ArchiveFormat::Unknown {
+            let caps = fmt.capabilities();
+            let mut accepted = caps.can_extract;
+            let mut rejection_reason = if caps.can_extract {
+                None
+            } else {
+                Some(caps.notes.clone())
+            };
+
+            if accepted && fmt == ArchiveFormat::Zip {
+                if let Err(e) = parse_central_directory(&storage) {
+                    accepted = false;
+                    rejection_reason = Some(format!("Invalid ZIP central directory: {}", e));
+                }
+            }
+
+            if accepted && first_archive_path.is_none() {
+                first_archive_path = Some(raw_path.clone());
+            }
+
+            items.push(DroppedItemInfo {
+                path: raw_path,
+                name,
+                kind: "archive".into(),
+                detected_type: format!("{:?}", fmt),
+                size,
+                accepted,
+                rejection_reason,
+            });
+        } else if has_archive_extension(&p) {
+            items.push(DroppedItemInfo {
+                path: raw_path,
+                name,
+                kind: "archive".into(),
+                detected_type: "Unknown".into(),
+                size,
+                accepted: false,
+                rejection_reason: Some("Unrecognized magic bytes (not a valid archive)".into()),
+            });
+        } else {
+            compress_files += 1;
+            compress_bytes = compress_bytes.saturating_add(size);
+            if probe_candidate_dir.is_none() {
+                probe_candidate_dir = p.parent().map(|d| d.to_path_buf());
+            }
+            items.push(DroppedItemInfo {
+                path: raw_path,
+                name,
+                kind: "file".into(),
+                detected_type: "Raw file".into(),
+                size,
+                accepted: true,
+                rejection_reason: None,
+            });
+        }
+    }
+
+    if let Some(archive_path) = first_archive_path {
+        let overview = inspect_archive(archive_path).ok();
+        let probe = overview.as_ref().and_then(|o| o.space_saver_probe.clone());
+        return Ok(DropInspectionResult {
+            items,
+            suggested_direction: "extract".into(),
+            overview,
+            compress_dry_run: None,
+            space_saver_probe: probe,
+        });
+    }
+
+    let compress_dry_run = if compress_files > 0 {
+        let peak_normal = compress_bytes.saturating_mul(2);
+        let peak_ss = compress_bytes;
+        Some(CompressDryRunInfo {
+            file_count: compress_files,
+            total_source_bytes: compress_bytes,
+            peak_bytes_space_saver: peak_ss,
+            peak_bytes_normal: peak_normal,
+            summary: format!(
+                "{} files ({}), Space-saver peak {} vs {} normal.",
+                compress_files,
+                engine::format_human_bytes(compress_bytes),
+                engine::format_human_bytes(peak_ss),
+                engine::format_human_bytes(peak_normal)
+            ),
+        })
+    } else {
+        None
+    };
+
+    let space_saver_probe = probe_candidate_dir
+        .filter(|d| d.is_dir())
+        .and_then(|d| probe_space_saver_support(&d).ok());
+
+    Ok(DropInspectionResult {
+        items,
+        suggested_direction: if compress_files > 0 {
+            "compress".into()
+        } else {
+            "extract".into()
+        },
+        overview: None,
+        compress_dry_run,
+        space_saver_probe,
+    })
+}
+
 #[tauri::command]
 pub fn probe_space_saver(target_path: String) -> Result<SpaceSaverProbeResult, String> {
     let p = PathBuf::from(&target_path);
@@ -281,6 +554,7 @@ pub fn run() {
         .manage(CancelState(Arc::new(AtomicBool::new(false))))
         .invoke_handler(tauri::generate_handler![
             inspect_archive,
+            inspect_dropped_paths,
             probe_space_saver,
             check_recovery,
             advise_mode,
