@@ -139,3 +139,52 @@ Set-Location "src-tauri\gen\android"
 - **Still Pending / Not Covered on Emulator**:
   - External C/C++ worker drivers (`7z`, `rar`, `wim`, `dar`) remain unlinked stubs in `crates/worker`.
   - Real device coverage needed for: hardware Doze / vendor battery savers (OneUI/MIUI/ColorOS), physical SD card ejection broadcasts, OEM `ExternalStorageProvider` & third-party browser download/Files app `content://` chooser URIs, `arm64-v8a` runtime execution, and genuine kernel low-memory killer (`LMK`) pressure.
+
+## 5. App Metadata, SDK Levels, R8/ProGuard & Icon
+
+- `applicationId`: `app.fold.archiver`
+- **Cargo-driven versioning** (`src-tauri/gen/android/app/build.gradle.kts`): parses `version = "MAJOR.MINOR.PATCH"` directly from `src-tauri/Cargo.toml`:
+  - `versionName` = Cargo version (e.g. `0.1.0`)
+  - `versionCode` = `MAJOR * 1_000_000 + MINOR * 1_000 + PATCH` (`1000` for `0.1.0`; overridable via `-PversionCode=...` if republishing the same patch version).
+- **`minSdk = 26` (Android 8.0 Oreo)**: selected instead of API 24 so notification channels (`NotificationManager.createNotificationChannel`), adaptive icons (`mipmap-anydpi-v26`), and modern background foreground-service guarantees are baseline without legacy API 24–25 shims.
+- **`targetSdk = 37` / `compileSdk = 37`**: matches the current Android SDK platform configured by Tauri 2 / AGP `9.5.2`.
+- **Adaptive icon**: placeholder vector icon (`drawable/ic_launcher_foreground.xml` on `#0E1116` in `values/ic_launcher_background.xml`), wired via `mipmap-anydpi-v26/ic_launcher.xml` and `ic_launcher_round.xml`.
+- **R8 / ProGuard** (`src-tauri/gen/android/app/proguard-rules.pro`): release builds enable `isMinifyEnabled = true` and `isShrinkResources = true`; keeps `app.fold.archiver.**` (JNI entry points called from `src-tauri/src/android_saf.rs`), `app.tauri.**`, `@android.webkit.JavascriptInterface`, and `SourceFile`/`LineNumberTable`.
+
+## 6. GitHub Actions CI & Signed Release Signing
+
+- **Debug APK on every push** (`.github/workflows/ci.yml`): runs `rust-and-ui` (`npm run build`, `cargo fmt`, `cargo clippy`, `cargo test --workspace`) and on `push` builds `app-universal-debug.apk` (`aarch64` + `x86_64`), uploading `fold-android-debug-apk`.
+- **Signed Release AAB & APK** (`.github/workflows/android-release.yml`): triggers on `v*` tags or manual dispatch, decodes the keystore from GitHub Secrets into `$RUNNER_TEMP` (never committed), runs `cargo tauri android build --apk --aab -t aarch64 -t x86_64`, verifies the signature with `apksigner`, cleans up the keystore (`if: always()`), and uploads both `.apk` and `.aab`.
+
+### Creating & Configuring the Release Keystore (One-Time Setup)
+
+1. Generate a private PKCS12/JKS keystore locally (store it offline in a password manager — **never commit it to git**):
+
+   ```powershell
+   keytool -genkeypair -v `
+     -keystore fold-release.jks `
+     -keyalg RSA -keysize 4096 -validity 10000 `
+     -alias fold
+   ```
+
+2. Base64-encode the keystore as a single line:
+   - **PowerShell**:
+     ```powershell
+     [Convert]::ToBase64String([IO.File]::ReadAllBytes("fold-release.jks")) | Set-Clipboard
+     ```
+   - **macOS / Linux**:
+     ```bash
+     base64 -w 0 fold-release.jks   # or `base64 -i fold-release.jks | tr -d '\n'` on macOS
+     ```
+
+3. Add these four repository secrets under **GitHub -> Settings -> Secrets and variables -> Actions**:
+   - `ANDROID_KEYSTORE_BASE64`: single-line base64 contents of `fold-release.jks`
+   - `ANDROID_KEYSTORE_PASSWORD`: keystore store password
+   - `ANDROID_KEY_ALIAS`: key alias (e.g. `fold`)
+   - `ANDROID_KEY_PASSWORD`: private key password (often the same as the store password)
+
+4. Test locally with an ephemeral scratch keystore (never commit) via environment variables `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` before running `cargo tauri android build --apk --aab -t aarch64 -t x86_64`.
+
+## 7. Hardware Manual Test Checklist
+
+See [docs/ANDROID_TEST_PLAN.md](ANDROID_TEST_PLAN.md) before declaring a real-device Beta.
