@@ -3,13 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  AlertTriangle,
   Archive,
   FolderOutput,
   Moon,
   Play,
   RotateCcw,
-  Shield,
   Sun,
   X,
 } from "lucide-react";
@@ -20,12 +18,13 @@ import {
   FileStatusGlyph,
   HoldToConfirmButton,
   JournalIndicator,
+  ModeSegmentedControl,
   Mono,
   ProgressBar,
   SpaceBar,
 } from "./components";
 import { useFoldStore } from "./store";
-import { ArchiveOverview, OperationMode, ProgressEvent, RecoveryReport } from "./types";
+import { ArchiveOverview, ProgressEvent, RecoveryReport, SpaceSaverProbeResult } from "./types";
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
@@ -77,6 +76,21 @@ export default function App() {
       );
     } catch (err) {
       store.setStatusMessage(`Inspect error: ${String(err)}`);
+    }
+  }
+
+  async function handleProbePath(targetPath: string) {
+    if (!targetPath.trim()) {
+      store.setSpaceSaverProbe(null);
+      return;
+    }
+    try {
+      const probe = await invoke<SpaceSaverProbeResult>("probe_space_saver", {
+        targetPath,
+      });
+      store.setSpaceSaverProbe(probe);
+    } catch {
+      // Ignore invalid or non-existent paths while typing
     }
   }
 
@@ -290,35 +304,20 @@ export default function App() {
               placeholder="D:\folder-to-pack"
               value={store.sourceDir}
               onChange={(e) => store.setSourceDir(e.target.value)}
+              onBlur={(e) => void handleProbePath(e.target.value)}
             />
           </div>
         )}
 
-        <div className="mode-row">
+        <div className="field">
           <span className="field__label">Mode</span>
-          {(["Safe", "SpaceSaver", "MoveOnFinish"] as OperationMode[]).map((m) => {
-            const active = store.mode === m;
-            const variant = !active
-              ? "default"
-              : m === "Safe"
-                ? "safe"
-                : m === "MoveOnFinish"
-                  ? "caution"
-                  : "destructive";
-            const icon =
-              m === "Safe" ? (
-                <Shield size={16} strokeWidth={1.5} />
-              ) : (
-                <AlertTriangle size={16} strokeWidth={1.5} />
-              );
-            const label =
-              m === "SpaceSaver" ? "Space-saver" : m === "MoveOnFinish" ? "Move-on-finish" : "Safe";
-            return (
-              <Button key={m} size="sm" variant={variant} icon={icon} onClick={() => store.setMode(m)}>
-                {label}
-              </Button>
-            );
-          })}
+          <ModeSegmentedControl
+            value={store.mode}
+            onChange={store.setMode}
+            direction={store.direction}
+            spaceSaverProbe={store.spaceSaverProbe}
+            disabled={store.isRunning}
+          />
         </div>
 
         <div className="options-row">

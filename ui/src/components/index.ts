@@ -14,5 +14,7 @@ export { HoldToConfirmButton } from "./HoldToConfirmButton";
 export type { HoldToConfirmButtonProps } from "./HoldToConfirmButton";
 export { JournalIndicator } from "./JournalIndicator";
 export type { JournalIndicatorProps } from "./JournalIndicator";
+export { ModeSegmentedControl } from "./ModeSegmentedControl";
+export type { ModeSegmentedControlProps } from "./ModeSegmentedControl";
 export { SpaceBar, formatSpaceBytes } from "./SpaceBar";
 export type { SpaceBarProps } from "./SpaceBar";

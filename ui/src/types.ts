@@ -56,11 +56,21 @@ export interface FormatCapabilities {
   notes: string;
 }
 
+export interface SpaceSaverProbeResult {
+  supported: boolean;
+  free_before: number;
+  free_after_write: number;
+  free_after_truncate: number;
+  bytes_reclaimed: number;
+  reason: string;
+}
+
 export interface ArchiveOverview {
   format: string;
   capabilities: FormatCapabilities;
   entries: JournalEntryMeta[];
   dry_run: DryRunReport | null;
+  space_saver_probe?: SpaceSaverProbeResult | null;
 }
 
 export type RecoveryState =
