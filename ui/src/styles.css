@@ -511,25 +511,99 @@ body {
   }
 }
 
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  background-color: rgba(20, 20, 19, 0.72);
+/* Inline Destructive Summary & HoldToConfirmButton */
+.destructive-summary {
+  padding: var(--space-3);
+  border: 1px solid var(--destructive-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--destructive-subtle);
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--space-4);
-}
-
-.modal-card {
-  width: 100%;
-  max-width: 440px;
-}
-
-.modal-actions {
-  display: flex;
-  justify-content: flex-end;
+  flex-direction: column;
   gap: var(--space-2);
+}
+
+.destructive-summary__sentence {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+
+.destructive-summary__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.destructive-summary__list li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  font-size: var(--text-xs);
+}
+
+.destructive-summary__key {
+  min-width: 76px;
+  color: var(--text-secondary);
+}
+
+.fold-hold-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  height: 32px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--destructive-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--destructive-subtle);
+  color: var(--destructive);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+  overflow: hidden;
+  user-select: none;
+}
+
+.fold-hold-btn:hover:not(:disabled) {
+  border-color: var(--destructive);
+}
+
+.fold-hold-btn:focus-visible {
+  outline: 2px solid var(--destructive);
+  outline-offset: 2px;
+}
+
+.fold-hold-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.fold-hold-btn__text {
+  position: relative;
+  z-index: 0;
+  white-space: nowrap;
+}
+
+.fold-hold-btn__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 1;
+  overflow: hidden;
+  background-color: var(--destructive);
+  pointer-events: none;
+}
+
+.fold-hold-btn__fill-text {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 var(--space-3);
+  color: var(--destructive-fg);
+  white-space: nowrap;
 }
 
 /* Styleguide Layout */

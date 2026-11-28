@@ -5,7 +5,6 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlertTriangle,
   Archive,
-  Check,
   FolderOutput,
   Moon,
   Play,
@@ -19,6 +18,7 @@ import {
   Button,
   Card,
   FileStatusGlyph,
+  HoldToConfirmButton,
   JournalIndicator,
   Mono,
   ProgressBar,
@@ -80,16 +80,7 @@ export default function App() {
     }
   }
 
-  function requestRun() {
-    if (store.mode === "Safe") {
-      void executeJob();
-    } else {
-      store.setShowDestructiveConfirm(true);
-    }
-  }
-
   async function executeJob() {
-    store.setShowDestructiveConfirm(false);
     store.setIsRunning(true);
     store.setProgress(null);
     store.resetFileStatuses();
@@ -178,6 +169,16 @@ export default function App() {
       }
     }
   }
+
+  const dryRun = store.overview?.dry_run ?? null;
+  const destructiveSentence =
+    store.direction === "extract"
+      ? store.mode === "SpaceSaver"
+        ? "The archive will be shortened as files are verified. This cannot be undone."
+        : "The archive will be deleted once all extracted files are verified. This cannot be undone."
+      : store.mode === "SpaceSaver"
+        ? "Each source file will be deleted after read-back verification inside the archive. This cannot be undone."
+        : "Source files will be deleted after the finished archive is verified. This cannot be undone.";
 
   const pct =
     store.progress && store.progress.total > 0
@@ -343,15 +344,61 @@ export default function App() {
           )}
         </div>
 
+        {store.mode !== "Safe" && (
+          <div className="destructive-summary">
+            <p className="destructive-summary__sentence">{destructiveSentence}</p>
+            <ul className="destructive-summary__list">
+              <li>
+                <span className="destructive-summary__key">Files</span>
+                <Mono>
+                  {dryRun
+                    ? String(dryRun.file_count)
+                    : store.overview
+                      ? String(entries.length)
+                      : "Run Inspect first"}
+                </Mono>
+              </li>
+              <li>
+                <span className="destructive-summary__key">Size</span>
+                <Mono>
+                  {dryRun
+                    ? `${formatBytes(dryRun.archive_bytes)} archive / ${formatBytes(dryRun.total_uncompressed)} uncompressed`
+                    : "Run Inspect first"}
+                </Mono>
+              </li>
+              <li>
+                <span className="destructive-summary__key">Peak space</span>
+                <Mono>
+                  {dryRun
+                    ? store.mode === "SpaceSaver"
+                      ? `${formatBytes(dryRun.peak_bytes_space_saver)} (vs ${formatBytes(dryRun.peak_bytes_normal)} normal)`
+                      : formatBytes(dryRun.peak_bytes_normal)
+                    : "Run Inspect first"}
+                </Mono>
+              </li>
+            </ul>
+          </div>
+        )}
+
         <div className="actions-row">
-          <Button
-            variant="primary"
-            onClick={requestRun}
-            disabled={store.isRunning}
-            icon={<Play size={16} strokeWidth={1.5} />}
-          >
-            {store.direction === "extract" ? "Extract" : "Compress"}
-          </Button>
+          {store.mode === "Safe" ? (
+            <Button
+              variant="primary"
+              onClick={() => void executeJob()}
+              disabled={store.isRunning}
+              icon={<Play size={16} strokeWidth={1.5} />}
+            >
+              {store.direction === "extract" ? "Extract" : "Compress"}
+            </Button>
+          ) : (
+            <HoldToConfirmButton
+              label={`Hold to ${store.direction === "extract" ? "Extract" : "Compress"} (${
+                store.mode === "SpaceSaver" ? "Space-saver" : "Move-on-finish"
+              })`}
+              disabled={store.isRunning}
+              onConfirm={() => void executeJob()}
+            />
+          )}
           {store.isRunning && (
             <Button
               variant="destructive"
@@ -462,33 +509,6 @@ export default function App() {
         <Mono muted>{store.statusMessage}</Mono>
         <JournalIndicator lastRecord={store.journalSeq} pulseKey={store.journalPulseKey} />
       </footer>
-
-      {store.showDestructiveConfirm && (
-        <div className="modal-backdrop">
-          <Card
-            tone="destructive"
-            className="modal-card"
-            title={`Confirm ${store.mode === "SpaceSaver" ? "Space-saver" : "Move-on-finish"}`}
-            headerRight={<AlertTriangle size={16} strokeWidth={1.5} color="var(--destructive)" />}
-          >
-            <p className="body-sm">
-              {store.direction === "extract"
-                ? "Truncates the archive in-place as files are verified and written. This cannot be undone."
-                : "Deletes or moves original source files after read-back verification inside the archive."}
-            </p>
-            <div className="modal-actions">
-              <Button onClick={() => store.setShowDestructiveConfirm(false)}>Cancel</Button>
-              <Button
-                variant="destructive"
-                onClick={executeJob}
-                icon={<Check size={16} strokeWidth={1.5} />}
-              >
-                Confirm & Run
-              </Button>
-            </div>
-          </Card>
-        </div>
-      )}
     </div>
   );
 }
