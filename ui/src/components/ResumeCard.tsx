@@ -88,6 +88,16 @@ export function ResumeCard({
             }`}
           </Mono>
           <Mono muted>{recovery.report.plain_language_summary}</Mono>
+          {recovery.report.completed_items.length > 0 && (
+            <Mono muted truncate>
+              {`Completed (${recovery.report.completed_items.length}): ${recovery.report.completed_items.slice(0, 4).join(", ")}`}
+            </Mono>
+          )}
+          {recovery.report.remaining_items.length > 0 && (
+            <Mono muted truncate>
+              {`Remaining (${recovery.report.remaining_items.length}): ${recovery.report.remaining_items.slice(0, 4).join(", ")}`}
+            </Mono>
+          )}
         </div>
       )}
 
