@@ -6,7 +6,7 @@
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 [![Rust](https://img.shields.io/badge/rust-1.80%2B-orange.svg)](https://www.rust-lang.org/)
 
-> **Status: early.** The crash-safe Rust core (`storage`, `engine`, `worker`, `fold-cli`) with reverse ZIP extraction, verify-then-delete ZIP compression, `.tar.gz` hole-punch support, and crash-injection tests is implemented and tested. The Tauri 2 + React desktop UI, Android SAF/ForegroundService bridge, and external C/C++ format workers (`7z`, `rar`, `cab`, etc.) are scaffolds or planned.
+> **Status: early.** The core Rust crates (`storage`, `engine`, `worker`, `fold-cli`) have 19 passing tests covering reverse ZIP extraction, verify-then-delete ZIP compression, `.tar.gz` round-trips, and `FakeWorld` crash-injection loops. ZIP64 >4 GiB fixtures, real OS hole-punching (`FSCTL_SET_ZERO_DATA` / `fallocate`), the Tauri 2 desktop bundle, Android SAF/ForegroundService, and external C/C++ workers (`7z`, `rar`, `cab`, etc.) are scaffolds or untested on real hardware.
 
 ## Why Fold Exists
 
@@ -36,21 +36,24 @@ Standard archivers require up to **2× disk space**: unpacking a 10 GB archive n
 
 ## Feature Status
 
-| Feature | Status |
-|---|---|
-| Storage traits (`Storage`, `Output`, `Journal`, `SourceManager`) + `FakeWorld` | **Done** |
-| Reverse in-place ZIP extraction (Stored, Deflate, ZIP64, UTF-8) | **Done** |
-| Verify-then-delete ZIP compression + partial archive cancel finalize | **Done** |
-| Crash-injection tests at every I/O op (extract & compress) + resume | **Done** |
-| Hostile archive defense (zip-slip, zip bombs, Windows reserved names) | **Done** |
-| Selective extraction, dry-run, verify-only, SHA-256 dedup hard-link | **Done** |
-| Salvage damaged ZIPs via local file header scan | **Done** |
-| `.tar.gz` stream extract/compress + hole-punching fallback | **Done** |
-| Magic-bytes format detector, batch queue, low-storage advisor | **Done** |
-| Sandboxed worker IPC protocol & path/network isolation | **Scaffold** |
-| Tauri 2 + React + TS desktop UI & Android SAF/ForegroundService | **Scaffold** |
-| External C/C++ parsers (`rar`, `7z`, `tar.zst`, `cab`, `lzh`, `wim`, `dar`) | **Planned** |
-| OS Keystore integration (Windows Credential Manager / Android Keystore) | **Planned** |
+| Feature | Status | Verified By |
+|---|---|---|
+| Storage traits (`Storage`, `Output`, `Journal`, `SourceManager`) + `FakeWorld` | **Done** | Unit tests + `FakeWorld` crash loop |
+| Reverse in-place ZIP extraction (Stored, Deflate, UTF-8) | **Done** | `FakeWorld` + real disk test |
+| ZIP64 parsing & writing (>4 GiB / >65k entries) | **Scaffold** | Implemented; no >4 GiB test yet |
+| Verify-then-delete ZIP compression + cancel partial index | **Done** | `FakeWorld` + real disk + `proptest` |
+| Crash-injection tests at every I/O op (extract & compress) + resume | **Done** | `FakeWorld` exhaustive op loop |
+| Hostile archive defense (zip-slip, zip bombs, Windows reserved names) | **Done** | Unit tests (tar symlinks rejected; ZIP symlink tests planned) |
+| Safe / Space-saver / Move-on-finish, selective extract, dry-run, verify-only, dedup | **Done** | Unit/integration tests |
+| Salvage damaged ZIPs via local file header scan | **Done** | Truncated-CD fixture test |
+| `.tar.gz` extract/compress + hole-punch fallback | **Partial** | `FakeWorld` tested; real OS `FSCTL_SET_ZERO_DATA`/`fallocate` untested |
+| Recycle-bin delete option | **Scaffold** | Moves to `.fold_recycle/` dir; native OS Trash API planned |
+| Magic-bytes format detector, batch queue, low-storage advisor | **Done** | Unit tests |
+| Sandboxed worker IPC protocol & path/network isolation | **Scaffold** | Sandbox policy unit test; external decoders not linked |
+| Tauri 2 + React + TS desktop UI | **Scaffold** | `ui/` builds via `tsc && vite build`; `src-tauri` binary untested |
+| Android SAF FD + ForegroundService | **Scaffold** | Kotlin service written; untested on Android hardware |
+| External C/C++ parsers (`rar`, `7z`, `tar.zst`, `cab`, `lzh`, `wim`, `dar`) | **Planned** | Policy table defined only |
+| OS Keystore integration (Windows Credential Manager / Android Keystore) | **Planned** | `PasswordStore` trait only |
 
 ## Supported Formats (Summary)
 

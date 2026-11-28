@@ -702,3 +702,47 @@ fn test_real_filesystem_compress_and_reverse_extract() {
         d2
     );
 }
+
+#[test]
+fn test_move_on_finish_mode_extract_and_compress() {
+    let f1 = b"Move on finish payload".to_vec();
+    let mut comp_world = FakeWorld::new(Vec::new(), None);
+    comp_world.source_manager.add_source("doc.txt", f1.clone());
+
+    let comp_sum = compress_zip(
+        &mut comp_world.storage,
+        &mut comp_world.source_manager,
+        &mut comp_world.journal,
+        OperationMode::MoveOnFinish,
+        DeletePolicy::PermanentDelete,
+        6,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(comp_sum.packed_count, 1);
+    assert!(!comp_world
+        .source_manager
+        .source_exists(Path::new("doc.txt")));
+
+    let zip_bytes = comp_world.storage.get_data();
+    let mut ext_world = FakeWorld::new(zip_bytes, None);
+    let ext_sum = extract_zip(
+        &mut ext_world.storage,
+        &mut ext_world.output,
+        &mut ext_world.journal,
+        OperationMode::MoveOnFinish,
+        &SafetyPolicy::default(),
+        None,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(ext_sum.extracted_count, 1);
+    assert_eq!(ext_world.storage.len().unwrap(), 0);
+    assert_eq!(
+        ext_world.output.read_file(Path::new("doc.txt")).unwrap(),
+        f1
+    );
+}

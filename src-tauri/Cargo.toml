@@ -3,6 +3,7 @@ name = "fold-tauri"
 version = "0.1.0"
 description = "Fold - Pack and unpack archives without doubling disk usage"
 edition = "2021"
+license = "MIT OR Apache-2.0"
 
 [lib]
 name = "fold_tauri_lib"
