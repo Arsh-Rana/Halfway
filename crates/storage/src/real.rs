@@ -119,7 +119,7 @@ impl Storage for FileStorage {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn punch_hole(&mut self, offset: u64, len: u64) -> Result<(), StorageError> {
         use std::os::unix::io::AsRawFd;
         let fd = self.file.as_raw_fd();
