@@ -2,14 +2,12 @@ import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  Archive,
   ArrowLeft,
   Check,
   Download,
-  FolderOutput,
   Pause,
   Play,
   RefreshCw,
@@ -211,14 +209,6 @@ export default function App() {
       invoke<ProfileCatalog>("get_profiles_catalog")
         .then((cat) => {
           store.setProfileCatalog(cat);
-          try {
-            const seen = window.localStorage?.getItem("halfway-profile-onboarded");
-            if (!seen && cat.profiles.length === 1) {
-              store.setShowProfileOnboarding(true);
-            }
-          } catch {
-            // Ignore restricted storage
-          }
           return invoke<StartupRecoveryInfo | null>("check_startup_recovery", {
             profileId: cat.active_profile_id,
           });
@@ -918,24 +908,6 @@ export default function App() {
       <main className="app-main">
         {store.screen === "home" && (
           <>
-            <div className="mode-switch-bar" role="group" aria-label="Choose what to do">
-              <Button
-                size="sm"
-                variant={store.direction === "extract" ? "primary" : "ghost"}
-                icon={<FolderOutput size={16} strokeWidth={1.5} />}
-                onClick={() => store.setDirection("extract")}
-              >
-                {STRINGS.directions.open}
-              </Button>
-              <Button
-                size="sm"
-                variant={store.direction === "compress" ? "primary" : "ghost"}
-                icon={<Archive size={16} strokeWidth={1.5} />}
-                onClick={() => store.setDirection("compress")}
-              >
-                {STRINGS.directions.compress}
-              </Button>
-            </div>
             {intentRejection && (
               <Card
                 tone="destructive"
@@ -1001,13 +973,29 @@ export default function App() {
             )}
 
             <DropZone
-              direction={store.direction}
               onFilesSelected={(files, intent) => void handleFilesSelected(files, intent)}
               onPickExtractArchive={() => {
+                const isAndroid =
+                  typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
+                if (isAndroid) {
+                  void invoke<string | null>("pick_extract_file")
+                    .then((picked) => {
+                      if (picked && picked.trim()) {
+                        void handlePathsDropped([picked.trim()]);
+                      }
+                    })
+                    .catch((err) => {
+                      setIntentRejection({
+                        name: "File picker",
+                        reason: friendlyErrorMessage(err),
+                      });
+                    });
+                  return;
+                }
                 void openDialog({
                   multiple: false,
                   directory: false,
-                  title: "Select archive to extract",
+                  title: STRINGS.home.selectCompressedFile,
                 })
                   .then((picked) => {
                     const list = extractDialogPaths(picked);
@@ -1018,45 +1006,7 @@ export default function App() {
                   .catch((err) => {
                     setIntentRejection({
                       name: "File picker",
-                      reason: String(err),
-                    });
-                  });
-              }}
-              onPickCompressFolder={() => {
-                void openDialog({
-                  multiple: false,
-                  directory: true,
-                  title: "Select folder to compress",
-                })
-                  .then((picked) => {
-                    const list = extractDialogPaths(picked);
-                    if (list.length > 0) {
-                      void handlePathsDropped(list);
-                    }
-                  })
-                  .catch((err) => {
-                    setIntentRejection({
-                      name: "Folder picker",
-                      reason: String(err),
-                    });
-                  });
-              }}
-              onPickCompressFiles={() => {
-                void openDialog({
-                  multiple: true,
-                  directory: false,
-                  title: "Select files to compress",
-                })
-                  .then((picked) => {
-                    const list = extractDialogPaths(picked);
-                    if (list.length > 0) {
-                      void handlePathsDropped(list);
-                    }
-                  })
-                  .catch((err) => {
-                    setIntentRejection({
-                      name: "File picker",
-                      reason: String(err),
+                      reason: friendlyErrorMessage(err),
                     });
                   });
               }}
@@ -1278,31 +1228,34 @@ export default function App() {
                     size="sm"
                     disabled={store.isRunning}
                     onClick={() => {
-                      if (store.direction === "extract") {
-                        void openDialog({
-                          multiple: false,
-                          directory: true,
-                          title: "Select destination folder",
-                        }).then((picked) => {
-                          if (typeof picked === "string" && picked.trim()) {
-                            store.setDestDir(picked);
-                            void handleProbePath(picked);
-                          }
-                        });
-                      } else {
-                        void saveDialog({
-                          defaultPath: store.archivePath || "archive.zip",
-                          title: "Save output archive",
-                        }).then((picked) => {
-                          if (typeof picked === "string" && picked.trim()) {
-                            store.setArchivePath(picked);
-                            void handleProbePath(picked);
-                          }
-                        });
+                      const isAndroid =
+                        typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
+                      if (isAndroid) {
+                        void invoke<string | null>("pick_extract_folder")
+                          .then((picked) => {
+                            if (picked && picked.trim()) {
+                              store.setDestDir(picked.trim());
+                              void handleProbePath(picked.trim());
+                            }
+                          })
+                          .catch((err) => {
+                            store.setStatusMessage(friendlyErrorMessage(err));
+                          });
+                        return;
                       }
+                      void openDialog({
+                        multiple: false,
+                        directory: true,
+                        title: STRINGS.preflight.targetLabelOpen,
+                      }).then((picked) => {
+                        if (typeof picked === "string" && picked.trim()) {
+                          store.setDestDir(picked);
+                          void handleProbePath(picked);
+                        }
+                      });
                     }}
                   >
-                    Browse
+                    {STRINGS.preflight.browse}
                   </Button>
                 </div>
               </div>
@@ -1519,6 +1472,21 @@ export default function App() {
               <span className="field__label">Saved at</span>
               <Mono block>{store.lastSummary.targetPath || store.lastSummary.archiveName}</Mono>
             </div>
+            {store.lastSummary.targetPath &&
+              !store.lastSummary.targetPath.startsWith("content://") && (
+                <div className="row wrap">
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      void invoke("open_output_folder", {
+                        path: store.lastSummary?.targetPath ?? "",
+                      });
+                    }}
+                  >
+                    {STRINGS.done.showInFolder}
+                  </Button>
+                </div>
+              )}
           </Card>
         )}
 
@@ -1575,7 +1543,7 @@ export default function App() {
               compact
               headerRight={
                 <Badge tone={store.updateInfo?.update_available ? "accent" : "neutral"}>
-                  {`v${store.updateInfo?.current_version ?? "0.7.0"}`}
+                  {`v${store.updateInfo?.current_version ?? "0.7.1"}`}
                 </Badge>
               }
             >
