@@ -21,7 +21,13 @@ use storage::{
 
 #[cfg(target_os = "android")]
 mod android_saf;
+mod profiles;
 mod updater;
+
+use profiles::{
+    JobRecord, JobRegistry, ProfileCatalog, ProfileSettings, ProfileStore, RecentItem,
+    DEFAULT_PROFILE_ID,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StopKind {
@@ -209,6 +215,36 @@ fn fnv1a_64_hex(input: &str) -> String {
     format!("{:016x}", hash)
 }
 
+fn resolve_profiles_root(app: Option<&AppHandle>) -> PathBuf {
+    #[cfg(target_os = "android")]
+    if let Some(files_dir) = android_saf::app_files_dir() {
+        return files_dir.join("profiles");
+    }
+
+    app.and_then(|a| a.path().app_local_data_dir().ok())
+        .map(|d| d.join("profiles"))
+        .unwrap_or_else(|| std::env::temp_dir().join("halfway-profiles"))
+}
+
+fn resolve_active_job_pointer_path_for(
+    app: Option<&AppHandle>,
+    profile_id: Option<&str>,
+) -> Option<PathBuf> {
+    if let Some(pid) = profile_id {
+        if let Some(app_ref) = app {
+            if let Some(store) = app_ref.try_state::<ProfileStore>() {
+                return Some(store.profile_active_job_path(pid));
+            }
+        }
+        return Some(
+            resolve_profiles_root(app)
+                .join(profiles::sanitize_profile_id(pid))
+                .join("active-job.json"),
+        );
+    }
+    resolve_active_job_pointer_path(app)
+}
+
 fn resolve_active_job_pointer_path(app: Option<&AppHandle>) -> Option<PathBuf> {
     #[cfg(target_os = "android")]
     if let Some(files_dir) = android_saf::app_files_dir() {
@@ -255,8 +291,12 @@ fn resolve_journal_path(archive_path: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-fn save_active_job_pointer(app: Option<&AppHandle>, ptr: &ActiveJobPointer) {
-    if let Some(path) = resolve_active_job_pointer_path(app) {
+fn save_active_job_pointer_for(
+    app: Option<&AppHandle>,
+    profile_id: Option<&str>,
+    ptr: &ActiveJobPointer,
+) {
+    if let Some(path) = resolve_active_job_pointer_path_for(app, profile_id) {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -271,16 +311,27 @@ fn save_active_job_pointer(app: Option<&AppHandle>, ptr: &ActiveJobPointer) {
     }
 }
 
-fn load_active_job_pointer(app: Option<&AppHandle>) -> Option<ActiveJobPointer> {
-    let path = resolve_active_job_pointer_path(app)?;
+fn load_active_job_pointer_for(
+    app: Option<&AppHandle>,
+    profile_id: Option<&str>,
+) -> Option<ActiveJobPointer> {
+    let path = resolve_active_job_pointer_path_for(app, profile_id)?;
     let data = std::fs::read(&path).ok()?;
     serde_json::from_slice(&data).ok()
 }
 
-fn clear_active_job(app: Option<&AppHandle>) {
-    if let Some(path) = resolve_active_job_pointer_path(app) {
+fn clear_active_job_for(app: Option<&AppHandle>, profile_id: Option<&str>) {
+    if let Some(path) = resolve_active_job_pointer_path_for(app, profile_id) {
         let _ = std::fs::remove_file(path);
     }
+}
+
+fn save_active_job_pointer(app: Option<&AppHandle>, ptr: &ActiveJobPointer) {
+    save_active_job_pointer_for(app, None, ptr);
+}
+
+fn clear_active_job(app: Option<&AppHandle>) {
+    clear_active_job_for(app, None);
 }
 
 fn display_archive_name(archive_path: &str) -> String {
@@ -1045,10 +1096,11 @@ mod commands {
         }))
     }
 
-    pub(crate) fn check_startup_recovery_inner(
+    pub(crate) fn check_startup_recovery_for(
         app: Option<&AppHandle>,
+        profile_id: Option<&str>,
     ) -> Result<Option<StartupRecoveryInfo>, String> {
-        let Some(ptr) = load_active_job_pointer(app) else {
+        let Some(ptr) = load_active_job_pointer_for(app, profile_id) else {
             return Ok(None);
         };
         let res = build_startup_recovery(
@@ -1058,14 +1110,17 @@ mod commands {
             ptr.pause_reason,
         )?;
         if res.is_none() {
-            clear_active_job(app);
+            clear_active_job_for(app, profile_id);
         }
         Ok(res)
     }
 
     #[tauri::command]
-    pub fn check_startup_recovery(app: AppHandle) -> Result<Option<StartupRecoveryInfo>, String> {
-        check_startup_recovery_inner(Some(&app))
+    pub fn check_startup_recovery(
+        app: AppHandle,
+        profile_id: Option<String>,
+    ) -> Result<Option<StartupRecoveryInfo>, String> {
+        check_startup_recovery_for(Some(&app), profile_id.as_deref())
     }
 
     #[tauri::command]
@@ -1077,15 +1132,20 @@ mod commands {
     }
 
     #[tauri::command]
-    pub fn stop_and_keep_done(app: AppHandle, archive_path: String) -> Result<usize, String> {
-        let ptr = load_active_job_pointer(Some(&app));
+    pub fn stop_and_keep_done(
+        app: AppHandle,
+        archive_path: String,
+        profile_id: Option<String>,
+    ) -> Result<usize, String> {
+        let pid = profile_id.as_deref();
+        let ptr = load_active_job_pointer_for(Some(&app), pid);
         let journal_path = ptr
             .as_ref()
             .and_then(|p| p.journal_path.as_ref().map(PathBuf::from))
             .unwrap_or_else(|| resolve_journal_path(&archive_path));
 
         if !journal_path.exists() {
-            clear_active_job(Some(&app));
+            clear_active_job_for(Some(&app), pid);
             #[cfg(target_os = "android")]
             android_saf::notify_finished(true);
             return Ok(0);
@@ -1103,7 +1163,7 @@ mod commands {
                 .map_err(|e| e.to_string())?
         };
 
-        clear_active_job(Some(&app));
+        clear_active_job_for(Some(&app), pid);
         #[cfg(target_os = "android")]
         android_saf::notify_finished(true);
         Ok(kept)
@@ -1678,17 +1738,37 @@ mod commands {
     }
 
     #[tauri::command]
+    #[allow(clippy::too_many_arguments)]
     pub async fn run_extract(
         app: AppHandle,
-        cancel_state: State<'_, CancelState>,
+        registry: State<'_, JobRegistry>,
+        profiles: State<'_, ProfileStore>,
         archive_path: String,
         dest_dir: String,
         mode: OperationMode,
         selected_indices: Option<Vec<usize>>,
         enable_dedup: bool,
+        profile_id: Option<String>,
     ) -> Result<ExtractSummary, String> {
-        let ctrl = cancel_state.0.clone();
-        tauri::async_runtime::spawn_blocking(move || {
+        let pid =
+            profiles.ensure_profile_exists(profile_id.as_deref().unwrap_or(DEFAULT_PROFILE_ID))?;
+        let (job_id, ctrl) = registry.acquire_job(&pid, "extract", &archive_path, &dest_dir)?;
+        let journal_path = profiles
+            .profile_journals_dir(&pid)
+            .join(format!("{}.fold-journal", job_id));
+        let ptr = ActiveJobPointer {
+            archive_path: archive_path.clone(),
+            target_dir: dest_dir.clone(),
+            journal_path: Some(journal_path.to_string_lossy().to_string()),
+            direction: "extract".into(),
+            mode,
+            paused: false,
+            pause_reason: None,
+        };
+        save_active_job_pointer_for(Some(&app), Some(&pid), &ptr);
+
+        let app_for_join = app.clone();
+        let res = tauri::async_runtime::spawn_blocking(move || {
             run_extract_common(
                 Some(&app),
                 ctrl,
@@ -1697,26 +1777,61 @@ mod commands {
                 mode,
                 selected_indices,
                 enable_dedup,
-                None,
+                Some(journal_path),
                 false,
             )
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+
+        match &res {
+            Ok(s) if !s.cancelled => {
+                clear_active_job_for(Some(&app_for_join), Some(&pid));
+                registry.finish_job(&job_id, "done", None);
+            }
+            Ok(_) => {
+                registry.finish_job(&job_id, "paused", None);
+            }
+            Err(e) => {
+                registry.finish_job(&job_id, "failed", Some(e.clone()));
+            }
+        }
+        res
     }
 
     #[tauri::command]
+    #[allow(clippy::too_many_arguments)]
     pub async fn run_compress(
         app: AppHandle,
-        cancel_state: State<'_, CancelState>,
+        registry: State<'_, JobRegistry>,
+        profiles: State<'_, ProfileStore>,
         source_dir: String,
         archive_path: String,
         mode: OperationMode,
         use_recycle_bin: bool,
         compression_level: u32,
+        profile_id: Option<String>,
     ) -> Result<CompressSummary, String> {
-        let ctrl = cancel_state.0.clone();
-        tauri::async_runtime::spawn_blocking(move || {
+        let pid =
+            profiles.ensure_profile_exists(profile_id.as_deref().unwrap_or(DEFAULT_PROFILE_ID))?;
+        let (job_id, ctrl) = registry.acquire_job(&pid, "compress", &source_dir, &archive_path)?;
+        let journal_path = profiles
+            .profile_journals_dir(&pid)
+            .join(format!("{}.fold-journal", job_id));
+        let ptr = ActiveJobPointer {
+            archive_path: archive_path.clone(),
+            target_dir: source_dir.clone(),
+            journal_path: Some(journal_path.to_string_lossy().to_string()),
+            direction: "compress".into(),
+            mode,
+            paused: false,
+            pause_reason: None,
+        };
+        save_active_job_pointer_for(Some(&app), Some(&pid), &ptr);
+
+        let app_for_join = app.clone();
+        let res = tauri::async_runtime::spawn_blocking(move || {
             run_compress_common(
                 Some(&app),
                 ctrl,
@@ -1725,29 +1840,49 @@ mod commands {
                 mode,
                 use_recycle_bin,
                 compression_level,
-                None,
+                Some(journal_path),
                 false,
             )
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+
+        match &res {
+            Ok(s) if !s.cancelled => {
+                clear_active_job_for(Some(&app_for_join), Some(&pid));
+                registry.finish_job(&job_id, "done", None);
+            }
+            Ok(_) => {
+                registry.finish_job(&job_id, "paused", None);
+            }
+            Err(e) => {
+                registry.finish_job(&job_id, "failed", Some(e.clone()));
+            }
+        }
+        res
     }
 
     #[tauri::command]
     pub async fn run_resume_extract(
         app: AppHandle,
-        cancel_state: State<'_, CancelState>,
+        registry: State<'_, JobRegistry>,
+        profiles: State<'_, ProfileStore>,
         archive_path: String,
         dest_dir: String,
+        profile_id: Option<String>,
     ) -> Result<ExtractSummary, String> {
-        let ctrl = cancel_state.0.clone();
-        let ptr = load_active_job_pointer(Some(&app));
+        let pid =
+            profiles.ensure_profile_exists(profile_id.as_deref().unwrap_or(DEFAULT_PROFILE_ID))?;
+        let (job_id, ctrl) = registry.acquire_job(&pid, "extract", &archive_path, &dest_dir)?;
+        let ptr = load_active_job_pointer_for(Some(&app), Some(&pid));
         let mode = ptr
             .as_ref()
             .map(|p| p.mode)
             .unwrap_or(OperationMode::SpaceSaver);
         let explicit_journal = ptr.and_then(|p| p.journal_path).map(PathBuf::from);
-        tauri::async_runtime::spawn_blocking(move || {
+        let app_for_join = app.clone();
+        let res = tauri::async_runtime::spawn_blocking(move || {
             resume_extract_blocking(
                 Some(&app),
                 ctrl,
@@ -1758,24 +1893,40 @@ mod commands {
             )
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+
+        match &res {
+            Ok(s) if !s.cancelled => {
+                clear_active_job_for(Some(&app_for_join), Some(&pid));
+                registry.finish_job(&job_id, "done", None);
+            }
+            Ok(_) => registry.finish_job(&job_id, "paused", None),
+            Err(e) => registry.finish_job(&job_id, "failed", Some(e.clone())),
+        }
+        res
     }
 
     #[tauri::command]
     pub async fn run_resume_compress(
         app: AppHandle,
-        cancel_state: State<'_, CancelState>,
+        registry: State<'_, JobRegistry>,
+        profiles: State<'_, ProfileStore>,
         source_dir: String,
         archive_path: String,
+        profile_id: Option<String>,
     ) -> Result<CompressSummary, String> {
-        let ctrl = cancel_state.0.clone();
-        let ptr = load_active_job_pointer(Some(&app));
+        let pid =
+            profiles.ensure_profile_exists(profile_id.as_deref().unwrap_or(DEFAULT_PROFILE_ID))?;
+        let (job_id, ctrl) = registry.acquire_job(&pid, "compress", &source_dir, &archive_path)?;
+        let ptr = load_active_job_pointer_for(Some(&app), Some(&pid));
         let mode = ptr
             .as_ref()
             .map(|p| p.mode)
             .unwrap_or(OperationMode::SpaceSaver);
         let explicit_journal = ptr.and_then(|p| p.journal_path).map(PathBuf::from);
-        tauri::async_runtime::spawn_blocking(move || {
+        let app_for_join = app.clone();
+        let res = tauri::async_runtime::spawn_blocking(move || {
             resume_compress_blocking(
                 Some(&app),
                 ctrl,
@@ -1786,7 +1937,115 @@ mod commands {
             )
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+
+        match &res {
+            Ok(s) if !s.cancelled => {
+                clear_active_job_for(Some(&app_for_join), Some(&pid));
+                registry.finish_job(&job_id, "done", None);
+            }
+            Ok(_) => registry.finish_job(&job_id, "paused", None),
+            Err(e) => registry.finish_job(&job_id, "failed", Some(e.clone())),
+        }
+        res
+    }
+
+    #[tauri::command]
+    pub fn get_profiles_catalog(
+        profiles: State<'_, ProfileStore>,
+    ) -> Result<ProfileCatalog, String> {
+        profiles.get_catalog()
+    }
+
+    #[tauri::command]
+    pub fn set_active_profile(
+        profiles: State<'_, ProfileStore>,
+        profile_id: String,
+    ) -> Result<ProfileCatalog, String> {
+        profiles.set_active_profile(&profile_id)
+    }
+
+    #[tauri::command]
+    pub fn create_profile(
+        profiles: State<'_, ProfileStore>,
+        name: String,
+        color: String,
+    ) -> Result<ProfileCatalog, String> {
+        profiles.create_profile(&name, &color)
+    }
+
+    #[tauri::command]
+    pub fn rename_profile(
+        profiles: State<'_, ProfileStore>,
+        profile_id: String,
+        new_name: String,
+    ) -> Result<ProfileCatalog, String> {
+        profiles.rename_profile(&profile_id, &new_name)
+    }
+
+    #[tauri::command]
+    pub fn delete_profile(
+        profiles: State<'_, ProfileStore>,
+        profile_id: String,
+    ) -> Result<ProfileCatalog, String> {
+        profiles.delete_profile(&profile_id)
+    }
+
+    #[tauri::command]
+    pub fn update_profile_settings(
+        profiles: State<'_, ProfileStore>,
+        profile_id: String,
+        settings: ProfileSettings,
+    ) -> Result<ProfileCatalog, String> {
+        profiles.update_settings(&profile_id, settings)
+    }
+
+    #[tauri::command]
+    pub fn record_profile_recent(
+        profiles: State<'_, ProfileStore>,
+        profile_id: String,
+        item: RecentItem,
+    ) -> Result<ProfileCatalog, String> {
+        profiles.record_recent(&profile_id, item)
+    }
+
+    #[tauri::command]
+    pub fn list_profile_jobs(
+        registry: State<'_, JobRegistry>,
+        profile_id: String,
+    ) -> Vec<JobRecord> {
+        registry.list_for_profile(&profile_id)
+    }
+
+    #[tauri::command]
+    pub fn pause_profile_job(
+        registry: State<'_, JobRegistry>,
+        profile_id: String,
+        job_id: String,
+    ) -> Result<(), String> {
+        let ctrl = registry.authorize_job(&profile_id, &job_id)?;
+        ctrl.request_pause(Some("Paused by you".to_string()));
+        Ok(())
+    }
+
+    #[tauri::command]
+    pub fn cancel_profile_job(
+        registry: State<'_, JobRegistry>,
+        profile_id: String,
+        job_id: String,
+    ) -> Result<(), String> {
+        let ctrl = registry.authorize_job(&profile_id, &job_id)?;
+        ctrl.request_cancel();
+        Ok(())
+    }
+
+    #[tauri::command]
+    pub fn cleanup_profile_temp(
+        profiles: State<'_, ProfileStore>,
+        profile_id: String,
+    ) -> Result<u64, String> {
+        profiles.cleanup_profile_temp(&profile_id)
     }
 
     #[tauri::command]
@@ -1815,9 +2074,14 @@ pub fn run() {
             if let Ok(mut slot) = app_handle_slot().lock() {
                 *slot = Some(app.handle().clone());
             }
+            let root = resolve_profiles_root(Some(app.handle()));
+            let store = ProfileStore::new(root);
+            let _ = store.get_catalog();
+            app.manage(store);
             Ok(())
         })
         .manage(CancelState(ctrl))
+        .manage(JobRegistry::new())
         .invoke_handler(tauri::generate_handler![
             commands::detect_format,
             commands::dry_run,
@@ -1838,6 +2102,17 @@ pub fn run() {
             commands::run_resume_compress,
             commands::check_for_update,
             commands::install_update,
+            commands::get_profiles_catalog,
+            commands::set_active_profile,
+            commands::create_profile,
+            commands::rename_profile,
+            commands::delete_profile,
+            commands::update_profile_settings,
+            commands::record_profile_recent,
+            commands::list_profile_jobs,
+            commands::pause_profile_job,
+            commands::cancel_profile_job,
+            commands::cleanup_profile_temp,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Fold Tauri application");
