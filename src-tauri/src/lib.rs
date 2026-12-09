@@ -497,13 +497,40 @@ mod commands {
         let mut probe_candidate_dir: Option<PathBuf> = None;
 
         for raw_path in paths {
+            let is_content_uri = raw_path.starts_with("content://");
             let p = PathBuf::from(&raw_path);
-            let name = p
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| raw_path.clone());
+            let name = if is_content_uri {
+                raw_path
+                    .rsplit(['/', ':'])
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("archive")
+                    .replace("%2F", "/")
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("archive")
+                    .to_string()
+            } else {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| raw_path.clone())
+            };
 
-            if !p.exists() {
+            if is_content_uri && raw_path.contains("/tree/") && !raw_path.contains("/document/") {
+                compress_files += 1;
+                items.push(DroppedItemInfo {
+                    path: raw_path,
+                    name,
+                    kind: "directory".into(),
+                    detected_type: "Folder".into(),
+                    size: 0,
+                    accepted: true,
+                    rejection_reason: None,
+                });
+                continue;
+            }
+
+            if !is_content_uri && !p.exists() {
                 items.push(DroppedItemInfo {
                     path: raw_path,
                     name,
@@ -516,7 +543,7 @@ mod commands {
                 continue;
             }
 
-            if p.is_dir() {
+            if !is_content_uri && p.is_dir() {
                 let (fcount, total_size) = walk_dir_stats(&p);
                 let accepted = fcount > 0;
                 if accepted && probe_candidate_dir.is_none() {
@@ -542,7 +569,27 @@ mod commands {
                 continue;
             }
 
-            let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            let storage: Box<dyn Storage> = match open_inspect_storage(&raw_path) {
+                Ok((s, _)) => s,
+                Err(e) => {
+                    items.push(DroppedItemInfo {
+                        path: raw_path,
+                        name,
+                        kind: "file".into(),
+                        detected_type: "Unreadable".into(),
+                        size: 0,
+                        accepted: false,
+                        rejection_reason: Some(format!("Cannot open file: {}", e)),
+                    });
+                    continue;
+                }
+            };
+
+            let size = if is_content_uri {
+                storage.len().unwrap_or(0)
+            } else {
+                std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0)
+            };
             if size == 0 {
                 items.push(DroppedItemInfo {
                     path: raw_path,
@@ -556,23 +603,7 @@ mod commands {
                 continue;
             }
 
-            let storage = match FileStorage::open_read_only(&p) {
-                Ok(s) => s,
-                Err(e) => {
-                    items.push(DroppedItemInfo {
-                        path: raw_path,
-                        name,
-                        kind: "file".into(),
-                        detected_type: "Unreadable".into(),
-                        size,
-                        accepted: false,
-                        rejection_reason: Some(format!("Cannot open file: {}", e)),
-                    });
-                    continue;
-                }
-            };
-
-            let fmt = engine::detect_format(&storage).unwrap_or(ArchiveFormat::Unknown);
+            let fmt = engine::detect_format(storage.as_ref()).unwrap_or(ArchiveFormat::Unknown);
             if fmt != ArchiveFormat::Unknown {
                 let caps = fmt.capabilities();
                 let mut accepted = caps.can_extract;
@@ -583,7 +614,7 @@ mod commands {
                 };
 
                 if accepted && fmt == ArchiveFormat::Zip {
-                    if let Err(e) = parse_central_directory(&storage) {
+                    if let Err(e) = parse_central_directory(storage.as_ref()) {
                         accepted = false;
                         rejection_reason = Some(format!("Invalid ZIP central directory: {}", e));
                     }
@@ -2044,6 +2075,14 @@ mod tests {
         .expect("extract succeeds");
         assert_eq!(ext.extracted_count, 1);
         assert_eq!(std::fs::read(out_dir.join("note.txt")).unwrap(), payload);
+
+        let res = commands::inspect_dropped_paths(vec![
+            "content://com.android.externalstorage.documents/tree/primary%3ADownload".into(),
+        ])
+        .unwrap();
+        assert_eq!(res.items.len(), 1);
+        assert!(res.items[0].accepted);
+        assert_eq!(res.items[0].kind, "directory");
 
         let _ = std::fs::remove_dir_all(&root);
     }
