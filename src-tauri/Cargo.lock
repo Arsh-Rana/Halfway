@@ -937,22 +937,12 @@ version = "0.6.5"
 dependencies = [
  "fold-engine",
  "fold-storage",
- "fold-worker",
  "jni",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
-]
-
-[[package]]
-name = "fold-worker"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 1.0.69",
 ]
 
 [[package]]
