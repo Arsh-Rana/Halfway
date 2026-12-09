@@ -42,7 +42,7 @@ export function SpaceBar({
   const remainingWidth = remainingFrac * 50;
   const freedWidth = freedFrac * 50;
 
-  const primaryVerb = direction === "extract" ? "Extracted" : "Packed";
+  const primaryVerb = direction === "extract" ? "Extracted" : "Compressed";
 
   return (
     <div className={`fold-spacebar ${className}`.trim()}>

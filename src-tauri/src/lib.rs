@@ -242,7 +242,17 @@ fn resolve_journal_path(archive_path: &str) -> PathBuf {
         ));
     }
 
-    PathBuf::from(archive_path).with_extension("fold-journal")
+    let raw = PathBuf::from(archive_path);
+    let abs = if raw.is_relative() {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&raw))
+            .unwrap_or(raw)
+    } else {
+        raw
+    };
+    let mut os = abs.into_os_string();
+    os.push(".fold-journal");
+    PathBuf::from(os)
 }
 
 fn save_active_job_pointer(app: Option<&AppHandle>, ptr: &ActiveJobPointer) {
@@ -546,7 +556,7 @@ mod commands {
                 continue;
             }
 
-            let storage = match FileStorage::open(&p) {
+            let storage = match FileStorage::open_read_only(&p) {
                 Ok(s) => s,
                 Err(e) => {
                     items.push(DroppedItemInfo {
@@ -677,12 +687,18 @@ mod commands {
         }
 
         let p = PathBuf::from(&target_path);
+        if p.as_os_str().is_empty() {
+            return Err("Target path cannot be empty.".into());
+        }
         let probe_dir = if p.is_dir() {
-            p.as_path()
+            p
         } else {
-            p.parent().unwrap_or(p.as_path())
+            match p.parent().filter(|d| !d.as_os_str().is_empty()) {
+                Some(parent) => parent.to_path_buf(),
+                None => std::env::current_dir().map_err(|e| e.to_string())?,
+            }
         };
-        probe_space_saver_support(probe_dir).map_err(|e| e.to_string())
+        probe_space_saver_support(&probe_dir).map_err(|e| e.to_string())
     }
 
     fn open_inspect_storage(archive_path: &str) -> Result<(Box<dyn Storage>, bool), String> {
@@ -692,7 +708,8 @@ mod commands {
                 .map_err(|e| e.to_string());
         }
 
-        let s = FileStorage::open(std::path::Path::new(archive_path)).map_err(|e| e.to_string())?;
+        let s = FileStorage::open_read_only(std::path::Path::new(archive_path))
+            .map_err(|e| e.to_string())?;
         Ok((Box::new(s), false))
     }
 
@@ -1108,8 +1125,12 @@ mod commands {
                     .map_err(|e| e.to_string())?;
                 return Ok(s);
             }
-            let s =
-                FileStorage::open(std::path::Path::new(archive_path)).map_err(|e| e.to_string())?;
+            let s = if writable {
+                FileStorage::open(std::path::Path::new(archive_path))
+            } else {
+                FileStorage::open_read_only(std::path::Path::new(archive_path))
+            }
+            .map_err(|e| e.to_string())?;
             return Ok(Box::new(android_saf::GuardedStorage::new(
                 s,
                 global_job_control().clone(),
@@ -1117,9 +1138,12 @@ mod commands {
         }
         #[cfg(not(target_os = "android"))]
         {
-            let _ = writable;
-            let s =
-                FileStorage::open(std::path::Path::new(archive_path)).map_err(|e| e.to_string())?;
+            let s = if writable {
+                FileStorage::open(std::path::Path::new(archive_path))
+            } else {
+                FileStorage::open_read_only(std::path::Path::new(archive_path))
+            }
+            .map_err(|e| e.to_string())?;
             Ok(Box::new(s))
         }
     }
@@ -1170,8 +1194,13 @@ mod commands {
         let probe_dir = p
             .parent()
             .filter(|d| !d.as_os_str().is_empty() && d.is_dir())
-            .unwrap_or_else(|| std::path::Path::new(dest_dir));
-        let probe = probe_space_saver_support(probe_dir).map_err(|e| e.to_string())?;
+            .map(|d| d.to_path_buf())
+            .or_else(|| {
+                let d = PathBuf::from(dest_dir);
+                (!d.as_os_str().is_empty()).then_some(d)
+            })
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let probe = probe_space_saver_support(&probe_dir).map_err(|e| e.to_string())?;
         Ok(enforce_probe_for_mode(mode, &probe).0)
     }
 
@@ -1187,6 +1216,13 @@ mod commands {
         explicit_journal: Option<PathBuf>,
         is_resume: bool,
     ) -> Result<ExtractSummary, String> {
+        if archive_path.trim().is_empty() {
+            return Err("Archive path cannot be empty.".into());
+        }
+        if dest_dir.trim().is_empty() {
+            return Err("Destination directory cannot be empty.".into());
+        }
+
         let _guard = job_ctrl
             .job_mutex
             .lock()
@@ -1424,6 +1460,17 @@ mod commands {
         explicit_journal: Option<PathBuf>,
         is_resume: bool,
     ) -> Result<CompressSummary, String> {
+        if source_dir.trim().is_empty() {
+            return Err("Source path cannot be empty.".into());
+        }
+        if archive_path.trim().is_empty() {
+            return Err("Output archive path cannot be empty.".into());
+        }
+        let source_path = std::path::Path::new(&source_dir);
+        if !source_path.exists() {
+            return Err(format!("Source path does not exist: {}", source_dir));
+        }
+
         let _guard = job_ctrl
             .job_mutex
             .lock()
@@ -1439,8 +1486,18 @@ mod commands {
         emit_job_state_global("running", None);
 
         let effective_mode = if requested_mode == OperationMode::SpaceSaver {
-            let probe = probe_space_saver_support(std::path::Path::new(&source_dir))
-                .map_err(|e| e.to_string())?;
+            let probe_dir = if source_path.is_dir() {
+                source_path.to_path_buf()
+            } else {
+                source_path
+                    .parent()
+                    .filter(|d| !d.as_os_str().is_empty())
+                    .map(|d| d.to_path_buf())
+                    .unwrap_or_else(|| {
+                        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+                    })
+            };
+            let probe = probe_space_saver_support(&probe_dir).map_err(|e| e.to_string())?;
             enforce_probe_for_mode(requested_mode, &probe).0
         } else {
             requested_mode
@@ -1758,8 +1815,11 @@ pub fn run() {
 mod tests {
     use super::*;
 
+    static PROGRESS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn e2e_command_layer_compress_detect_dry_run_probe_and_extract() {
+        let _guard = PROGRESS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!("fold-cmd-e2e-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let src_dir = root.join("src");
@@ -1865,6 +1925,124 @@ mod tests {
 
         ctrl.request_cancel();
         assert_eq!(ctrl.current_stop_kind(), StopKind::Cancelled);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn empty_and_relative_paths_are_handled_safely() {
+        let ctrl = Arc::new(JobControl::new());
+
+        let ext_empty_arch = commands::run_extract_common(
+            None,
+            ctrl.clone(),
+            "".into(),
+            "out".into(),
+            OperationMode::Safe,
+            None,
+            false,
+            None,
+            false,
+        )
+        .unwrap_err();
+        assert!(ext_empty_arch.contains("Archive path"));
+
+        let ext_empty_dest = commands::run_extract_common(
+            None,
+            ctrl.clone(),
+            "archive.zip".into(),
+            "   ".into(),
+            OperationMode::Safe,
+            None,
+            false,
+            None,
+            false,
+        )
+        .unwrap_err();
+        assert!(ext_empty_dest.contains("Destination directory"));
+
+        let comp_empty_src = commands::run_compress_common(
+            None,
+            ctrl.clone(),
+            "".into(),
+            "out.zip".into(),
+            OperationMode::Safe,
+            false,
+            6,
+            None,
+            false,
+        )
+        .unwrap_err();
+        assert!(comp_empty_src.contains("Source path"));
+
+        let comp_empty_arch = commands::run_compress_common(
+            None,
+            ctrl.clone(),
+            ".".into(),
+            "".into(),
+            OperationMode::Safe,
+            false,
+            6,
+            None,
+            false,
+        )
+        .unwrap_err();
+        assert!(comp_empty_arch.contains("Output archive path"));
+
+        assert!(commands::probe_space_saver("".into()).is_err());
+
+        let jpath = resolve_journal_path("relative-only.zip");
+        assert!(jpath.is_absolute());
+        assert!(jpath
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with(".zip.fold-journal"));
+    }
+
+    #[test]
+    fn single_file_compress_and_extract_roundtrip() {
+        let _guard = PROGRESS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("fold-single-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let src_file = root.join("note.txt");
+        let payload = b"Single file compression roundtrip";
+        std::fs::write(&src_file, payload).unwrap();
+
+        let archive_path = root.join("nested").join("single.zip");
+        let out_dir = root.join("extracted");
+        let ctrl = Arc::new(JobControl::new());
+
+        let comp = commands::run_compress_common(
+            None,
+            ctrl.clone(),
+            src_file.to_string_lossy().into_owned(),
+            archive_path.to_string_lossy().into_owned(),
+            OperationMode::Safe,
+            false,
+            6,
+            None,
+            false,
+        )
+        .expect("single-file compress succeeds");
+        assert_eq!(comp.packed_count, 1);
+
+        let ext = commands::run_extract_common(
+            None,
+            ctrl,
+            archive_path.to_string_lossy().into_owned(),
+            out_dir.to_string_lossy().into_owned(),
+            OperationMode::Safe,
+            None,
+            false,
+            None,
+            false,
+        )
+        .expect("extract succeeds");
+        assert_eq!(ext.extracted_count, 1);
+        assert_eq!(std::fs::read(out_dir.join("note.txt")).unwrap(), payload);
 
         let _ = std::fs::remove_dir_all(&root);
     }
