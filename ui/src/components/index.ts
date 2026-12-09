@@ -24,3 +24,5 @@ export { ModeSegmentedControl } from "./ModeSegmentedControl";
 export type { ModeSegmentedControlProps } from "./ModeSegmentedControl";
 export { SpaceBar, formatSpaceBytes } from "./SpaceBar";
 export type { SpaceBarProps } from "./SpaceBar";
+export { ProfileSwitcher } from "./ProfileSwitcher";
+export type { ProfileSwitcherProps } from "./ProfileSwitcher";

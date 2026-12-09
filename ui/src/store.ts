@@ -8,6 +8,8 @@ import {
   FileRowState,
   JobDoneSummary,
   OperationMode,
+  Profile,
+  ProfileCatalog,
   ProgressEvent,
   RecoveryReport,
   Screen,
@@ -97,6 +99,15 @@ interface FoldStore {
   updateStatus: UpdateStatus;
   updateMessage: string;
 
+  profiles: Profile[];
+  activeProfileId: string;
+  showProfileOnboarding: boolean;
+  fat32Warning: string | null;
+
+  setProfileCatalog: (cat: ProfileCatalog) => void;
+  setShowProfileOnboarding: (v: boolean) => void;
+  setFat32Warning: (w: string | null) => void;
+
   setScreen: (screen: Screen, push?: boolean) => void;
   goBackScreen: () => Screen;
   setDirection: (d: Direction) => void;
@@ -160,6 +171,46 @@ export const useFoldStore = create<FoldStore>((set, get) => ({
   updateInfo: null,
   updateStatus: "idle",
   updateMessage: "",
+
+  profiles: [
+    {
+      id: "just-me",
+      name: "Just me",
+      color: "#0B6B56",
+      avatar: "J",
+      created_at_ms: 0,
+      settings: {
+        theme: "system",
+        default_mode: "Safe",
+        enable_dedup: true,
+        use_recycle_bin: true,
+        auto_check_updates: true,
+      },
+      recent_files: [],
+    },
+  ],
+  activeProfileId: "just-me",
+  showProfileOnboarding: false,
+  fat32Warning: null,
+
+  setProfileCatalog: (cat) => {
+    const active = cat.profiles.find((p) => p.id === cat.active_profile_id) ?? cat.profiles[0];
+    const nextThemePref = active?.settings?.theme ?? get().themePreference;
+    const resolvedTheme = nextThemePref === "system" ? detectSystemTheme() : nextThemePref;
+    set({
+      profiles: cat.profiles,
+      activeProfileId: cat.active_profile_id,
+      themePreference: nextThemePref,
+      theme: resolvedTheme,
+      defaultMode: active?.settings?.default_mode ?? "Safe",
+      mode: active?.settings?.default_mode ?? "Safe",
+      enableDedup: active?.settings?.enable_dedup ?? true,
+      useRecycleBin: active?.settings?.use_recycle_bin ?? true,
+      autoCheckUpdates: active?.settings?.auto_check_updates ?? true,
+    });
+  },
+  setShowProfileOnboarding: (v) => set({ showProfileOnboarding: v }),
+  setFat32Warning: (w) => set({ fat32Warning: w }),
 
   setScreen: (nextScreen, push = true) =>
     set((s) => {

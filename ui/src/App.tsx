@@ -28,12 +28,14 @@ import {
   JournalIndicator,
   ModeSegmentedControl,
   Mono,
+  ProfileSwitcher,
   ProgressBar,
   ResumeCard,
   SpaceBar,
   detectMagicFromBytes,
 } from "./components";
-import { formatSpaceBytes } from "./components/SpaceBar";
+import { STRINGS } from "./strings";
+import { formatBytes, friendlyErrorMessage } from "./utils/formatBytes";
 import { applyDemoFromQuery } from "./demoFixtures";
 import { useFoldStore } from "./store";
 import {
@@ -41,6 +43,7 @@ import {
   DropInspectionResult,
   DroppedItemInfo,
   OperationMode,
+  ProfileCatalog,
   ProgressEvent,
   RecoveryReport,
   Screen,
@@ -50,15 +53,13 @@ import {
   UpdateCheckResult,
 } from "./types";
 
-const formatBytes = formatSpaceBytes;
-
 const SCREEN_TITLES: Record<Screen, string> = {
-  home: "Halfway",
-  preflight: "Preflight",
-  progress: "Progress",
-  resume: "Resume",
-  done: "Summary",
-  settings: "Settings",
+  home: STRINGS.screens.home,
+  preflight: STRINGS.screens.preflight,
+  progress: STRINGS.screens.progress,
+  resume: STRINGS.screens.resume,
+  done: STRINGS.screens.done,
+  settings: STRINGS.screens.settings,
 };
 
 export default function App() {
@@ -207,7 +208,21 @@ export default function App() {
     }
 
     try {
-      invoke<StartupRecoveryInfo | null>("check_startup_recovery")
+      invoke<ProfileCatalog>("get_profiles_catalog")
+        .then((cat) => {
+          store.setProfileCatalog(cat);
+          try {
+            const seen = window.localStorage?.getItem("halfway-profile-onboarded");
+            if (!seen && cat.profiles.length === 1) {
+              store.setShowProfileOnboarding(true);
+            }
+          } catch {
+            // Ignore restricted storage
+          }
+          return invoke<StartupRecoveryInfo | null>("check_startup_recovery", {
+            profileId: cat.active_profile_id,
+          });
+        })
         .then((info) => {
           if (info) {
             store.setStartupRecovery(info);
@@ -329,7 +344,7 @@ export default function App() {
       }
     } else {
       if (!store.sourceDir.trim() || !store.archivePath.trim()) {
-        const msg = "Please specify both a source folder/file and an output archive path.";
+        const msg = STRINGS.preflight.missingTarget;
         store.setJobError(msg);
         store.setStatusMessage(msg);
         return;
@@ -346,7 +361,7 @@ export default function App() {
     const archName =
       store.archivePath.split(/[/\\]/).pop() ||
       store.droppedItems[0]?.name ||
-      "Archive";
+      "Files";
 
     try {
       if (store.direction === "extract") {
@@ -367,6 +382,7 @@ export default function App() {
           mode: store.mode,
           selectedIndices: sel,
           enableDedup: store.enableDedup,
+          profileId: store.activeProfileId,
         });
         store.setLastSummary({
           direction: "extract",
@@ -381,10 +397,22 @@ export default function App() {
         });
         store.setStatusMessage(
           summary.cancelled
-            ? `Paused/cancelled. Extracted ${summary.extracted_count} files, freed ${formatBytes(summary.bytes_freed)}.`
-            : `Extracted ${summary.extracted_count} files. Freed ${formatBytes(summary.bytes_freed)}.`
+            ? `${STRINGS.progress.paused}. ${summary.extracted_count} done, ${formatBytes(summary.bytes_freed)} freed.`
+            : `${STRINGS.done.openSuccess}. ${formatBytes(summary.bytes_freed)} freed.`
         );
         if (!summary.cancelled) {
+          invoke<ProfileCatalog>("record_profile_recent", {
+            profileId: store.activeProfileId,
+            item: {
+              path: store.archivePath,
+              name: archName,
+              direction: "extract",
+              bytes_saved: summary.bytes_freed,
+              timestamp_ms: Date.now(),
+            },
+          })
+            .then(store.setProfileCatalog)
+            .catch(() => {});
           navigateTo("done");
         }
       } else {
@@ -400,6 +428,7 @@ export default function App() {
           mode: store.mode,
           useRecycleBin: store.useRecycleBin,
           compressionLevel: 6,
+          profileId: store.activeProfileId,
         });
         store.setLastSummary({
           direction: "compress",
@@ -414,15 +443,27 @@ export default function App() {
         });
         store.setStatusMessage(
           summary.cancelled
-            ? `Paused/cancelled. Compressed ${summary.packed_count} files, freed ${formatBytes(summary.bytes_freed)}.`
-            : `Compressed ${summary.packed_count} files. Freed ${formatBytes(summary.bytes_freed)}.`
+            ? `${STRINGS.progress.paused}. ${summary.packed_count} done, ${formatBytes(summary.bytes_freed)} freed.`
+            : `${STRINGS.done.compressSuccess}. ${formatBytes(summary.bytes_freed)} freed.`
         );
         if (!summary.cancelled) {
+          invoke<ProfileCatalog>("record_profile_recent", {
+            profileId: store.activeProfileId,
+            item: {
+              path: store.archivePath,
+              name: archName,
+              direction: "compress",
+              bytes_saved: summary.bytes_freed,
+              timestamp_ms: Date.now(),
+            },
+          })
+            .then(store.setProfileCatalog)
+            .catch(() => {});
           navigateTo("done");
         }
       }
     } catch (err) {
-      const msg = `Error: ${String(err)}`;
+      const msg = friendlyErrorMessage(err);
       store.setJobError(msg);
       store.setStatusMessage(msg);
     } finally {
@@ -514,7 +555,10 @@ export default function App() {
     if (!archivePath) return;
     store.setIsRunning(true);
     try {
-      const kept = await invoke<number>("stop_and_keep_done", { archivePath });
+      const kept = await invoke<number>("stop_and_keep_done", {
+        archivePath,
+        profileId: store.activeProfileId,
+      });
       store.setStartupRecovery(null);
       store.setRecoveryReport(null);
       store.setLastSummary({
@@ -816,6 +860,48 @@ export default function App() {
           )}
         </div>
         <div className="row">
+          <ProfileSwitcher
+            profiles={store.profiles}
+            activeProfileId={store.activeProfileId}
+            showOnboarding={store.showProfileOnboarding}
+            onSelectProfile={(id) => {
+              invoke<ProfileCatalog>("set_active_profile", { profileId: id })
+                .then((cat) => {
+                  store.setProfileCatalog(cat);
+                  return invoke<StartupRecoveryInfo | null>("check_startup_recovery", {
+                    profileId: cat.active_profile_id,
+                  });
+                })
+                .then((info) => store.setStartupRecovery(info))
+                .catch(() => {});
+            }}
+            onCreateProfile={(name, color) => {
+              invoke<ProfileCatalog>("create_profile", { name, color })
+                .then((cat) => {
+                  store.setProfileCatalog(cat);
+                  store.setStartupRecovery(null);
+                })
+                .catch(() => {});
+            }}
+            onRenameProfile={(id, newName) => {
+              invoke<ProfileCatalog>("rename_profile", { profileId: id, newName })
+                .then(store.setProfileCatalog)
+                .catch(() => {});
+            }}
+            onDeleteProfile={(id) => {
+              invoke<ProfileCatalog>("delete_profile", { profileId: id })
+                .then(store.setProfileCatalog)
+                .catch(() => {});
+            }}
+            onDismissOnboarding={() => {
+              store.setShowProfileOnboarding(false);
+              try {
+                window.localStorage?.setItem("halfway-profile-onboarded", "1");
+              } catch {
+                // Ignore restricted storage
+              }
+            }}
+          />
           <Button
             size="sm"
             variant={store.screen === "settings" ? "primary" : "ghost"}
@@ -832,14 +918,14 @@ export default function App() {
       <main className="app-main">
         {store.screen === "home" && (
           <>
-            <div className="mode-switch-bar" role="group" aria-label="Operation direction">
+            <div className="mode-switch-bar" role="group" aria-label="Choose what to do">
               <Button
                 size="sm"
                 variant={store.direction === "extract" ? "primary" : "ghost"}
                 icon={<FolderOutput size={16} strokeWidth={1.5} />}
                 onClick={() => store.setDirection("extract")}
               >
-                Extract
+                {STRINGS.directions.open}
               </Button>
               <Button
                 size="sm"
@@ -847,7 +933,7 @@ export default function App() {
                 icon={<Archive size={16} strokeWidth={1.5} />}
                 onClick={() => store.setDirection("compress")}
               >
-                Compress
+                {STRINGS.directions.compress}
               </Button>
             </div>
             {intentRejection && (
@@ -899,7 +985,7 @@ export default function App() {
             )}
 
             {store.startupRecovery && (
-              <Card tone="caution" compact title="Interrupted job found">
+              <Card tone="caution" compact title={STRINGS.home.interruptedTitle}>
                 <p className="body-sm">
                   {store.startupRecovery.report.plain_language_summary}
                 </p>
@@ -909,7 +995,7 @@ export default function App() {
                   icon={<RotateCcw size={16} strokeWidth={1.5} />}
                   onClick={() => navigateTo("resume")}
                 >
-                  Open recovery ({store.startupRecovery.archive_name})
+                  {STRINGS.home.openRecoveryBtn(store.startupRecovery.archive_name)}
                 </Button>
               </Card>
             )}
@@ -984,7 +1070,7 @@ export default function App() {
                 variant="ghost"
                 onClick={() => setShowManualPaths((v) => !v)}
               >
-                {showManualPaths ? "Hide manual path" : "Enter path or URI"}
+                {showManualPaths ? STRINGS.home.manualClose : STRINGS.home.manualOpen}
               </Button>
             </div>
 
@@ -993,8 +1079,8 @@ export default function App() {
                 <div className="field">
                   <label className="field__label" htmlFor="home-archive-path">
                     {store.direction === "extract"
-                      ? "Archive path or URI"
-                      : "Output archive path"}
+                      ? STRINGS.home.sourceLabelOpen
+                      : STRINGS.home.destLabelCompress}
                   </label>
                   <input
                     id="home-archive-path"
@@ -1003,7 +1089,7 @@ export default function App() {
                     placeholder={
                       store.direction === "extract"
                         ? "/sdcard/Download/bundle.zip"
-                        : "/sdcard/Download/archive.zip"
+                        : "/sdcard/Download/files.zip"
                     }
                     value={store.archivePath}
                     onChange={(e) => store.setArchivePath(e.target.value)}
@@ -1011,14 +1097,16 @@ export default function App() {
                 </div>
                 <div className="field">
                   <label className="field__label" htmlFor="home-target-path">
-                    {store.direction === "extract" ? "Destination folder" : "Source folder or file"}
+                    {store.direction === "extract"
+                      ? STRINGS.home.destLabelOpen
+                      : STRINGS.home.sourceLabelCompress}
                   </label>
                   <input
                     id="home-target-path"
                     type="text"
                     className="input mono"
                     placeholder={
-                      store.direction === "extract" ? "/sdcard/Extracted" : "/sdcard/Documents"
+                      store.direction === "extract" ? "/sdcard/Opened" : "/sdcard/Documents"
                     }
                     value={store.direction === "extract" ? store.destDir : store.sourceDir}
                     onChange={(e) =>
@@ -1038,10 +1126,37 @@ export default function App() {
                   }
                   onClick={() => void handleInspect()}
                 >
-                  Inspect
+                  {STRINGS.home.inspectBtn}
                 </Button>
               </Card>
             )}
+
+            {(() => {
+              const activeProfile = store.profiles.find((p) => p.id === store.activeProfileId);
+              const recents = activeProfile?.recent_files ?? [];
+              if (recents.length === 0) return null;
+              return (
+                <Card title={STRINGS.home.recentTitle} compact>
+                  <div className="dropped-list">
+                    {recents.slice(0, 5).map((r) => (
+                      <div key={r.path} className="dropped-row">
+                        <Mono truncate className="dropped-row__name">
+                          {r.name}
+                        </Mono>
+                        <Mono muted className="dropped-row__type">
+                          {r.direction === "extract"
+                            ? STRINGS.directions.open
+                            : STRINGS.directions.compress}
+                        </Mono>
+                        <Mono muted className="dropped-row__size">
+                          {formatBytes(r.bytes_saved)}
+                        </Mono>
+                      </div>
+                    ))}
+                  </div>
+                </Card>
+              );
+            })()}
           </>
         )}
 
@@ -1281,22 +1396,23 @@ export default function App() {
                 }
                 label={
                   store.jobError
-                    ? "Failed"
+                    ? STRINGS.progress.failed
                     : store.progress
-                      ? `${store.progress.done.toLocaleString()} / ${store.progress.total.toLocaleString()} (${pct}%)`
+                      ? STRINGS.progress.filesCount(store.progress.done, store.progress.total) +
+                        ` (${pct}%)`
                       : store.isRunning
-                        ? "Starting..."
-                        : "Idle"
+                        ? STRINGS.progress.starting
+                        : STRINGS.progress.paused
                 }
                 readout={store.jobError || store.progress?.current_file || store.statusMessage}
               />
             </Card>
 
             <Card
-              title={`Entries (${entries.length.toLocaleString()})`}
+              title={STRINGS.progress.itemsTitle(entries.length)}
               compact
               headerRight={
-                <Mono muted>{`${store.selectedIndices.size.toLocaleString()} selected`}</Mono>
+                <Mono muted>{STRINGS.progress.selectedCount(store.selectedIndices.size)}</Mono>
               }
             >
               <div
@@ -1374,39 +1490,33 @@ export default function App() {
             tone={store.lastSummary.cancelled ? "caution" : "safe"}
             title={
               store.lastSummary.cancelled
-                ? "Job stopped cleanly"
+                ? STRINGS.done.stoppedCleanly
                 : store.lastSummary.direction === "extract"
-                  ? "Extraction complete"
-                  : "Compression complete"
+                  ? STRINGS.done.openSuccess
+                  : STRINGS.done.compressSuccess
             }
           >
             <p className="body-sm">
               {store.lastSummary.cancelled
-                ? `${store.lastSummary.count.toLocaleString()} verified file(s) kept. Unfinished entries remain intact.`
-                : `${store.lastSummary.count.toLocaleString()} of ${store.lastSummary.total.toLocaleString()} file(s) verified with CRC32 and SHA-256.`}
+                ? `${store.lastSummary.count.toLocaleString()} checked file(s) kept.`
+                : `${store.lastSummary.count.toLocaleString()} of ${store.lastSummary.total.toLocaleString()} file(s) checked and saved.`}
             </p>
             <div className="dry-run-grid">
               <div className="dry-run-cell">
-                <span className="field__label">Files</span>
+                <span className="field__label">{STRINGS.done.filesDoneLabel}</span>
                 <Mono>{`${store.lastSummary.count.toLocaleString()} / ${store.lastSummary.total.toLocaleString()}`}</Mono>
               </div>
               <div className="dry-run-cell">
-                <span className="field__label">Space freed</span>
+                <span className="field__label">{STRINGS.done.spaceSavedLabel}</span>
                 <Mono>{formatBytes(store.lastSummary.bytesFreed)}</Mono>
               </div>
               <div className="dry-run-cell">
-                <span className="field__label">Bytes verified</span>
+                <span className="field__label">Total size</span>
                 <Mono>{formatBytes(store.lastSummary.bytesProcessed)}</Mono>
               </div>
-              {store.lastSummary.duplicatesLinked > 0 && (
-                <div className="dry-run-cell">
-                  <span className="field__label">Deduplicated</span>
-                  <Mono>{`${store.lastSummary.duplicatesLinked.toLocaleString()} hard-linked`}</Mono>
-                </div>
-              )}
             </div>
             <div className="field">
-              <span className="field__label">Target</span>
+              <span className="field__label">Saved at</span>
               <Mono block>{store.lastSummary.targetPath || store.lastSummary.archiveName}</Mono>
             </div>
           </Card>
@@ -1414,26 +1524,26 @@ export default function App() {
 
         {store.screen === "settings" && (
           <>
-            <Card title="Appearance" compact>
+            <Card title={STRINGS.settings.appearance} compact>
               <div className="field">
-                <span className="field__label">Theme</span>
-                <div className="fold-settings-group" role="radiogroup" aria-label="Theme">
+                <span className="field__label">{STRINGS.settings.themeLabel}</span>
+                <div className="fold-settings-group" role="radiogroup" aria-label={STRINGS.settings.themeLabel}>
                   {(["system", "dark", "light"] as ThemePreference[]).map((pref) => (
                     <Button
                       key={pref}
                       variant={store.themePreference === pref ? "primary" : "default"}
                       onClick={() => store.setThemePreference(pref)}
                     >
-                      {pref === "system" ? "System" : pref === "dark" ? "Dark" : "Light"}
+                      {STRINGS.settings.themes[pref]}
                     </Button>
                   ))}
                 </div>
               </div>
             </Card>
 
-            <Card title="Defaults" compact>
+            <Card title={STRINGS.settings.defaults} compact>
               <div className="field">
-                <span className="field__label">Default safety mode</span>
+                <span className="field__label">{STRINGS.settings.defaultMode}</span>
                 <ModeSegmentedControl
                   value={store.defaultMode}
                   onChange={(m: OperationMode) => store.setDefaultMode(m)}
@@ -1447,7 +1557,7 @@ export default function App() {
                     checked={store.enableDedup}
                     onChange={(e) => store.setEnableDedup(e.target.checked)}
                   />
-                  <span>Deduplicate identical files on extraction</span>
+                  <span>{STRINGS.preflight.dedupFiles}</span>
                 </label>
                 <label className="checkbox">
                   <input
@@ -1455,17 +1565,17 @@ export default function App() {
                     checked={store.useRecycleBin}
                     onChange={(e) => store.setUseRecycleBin(e.target.checked)}
                   />
-                  <span>Move originals to Recycle Bin when deleting sources</span>
+                  <span>{STRINGS.preflight.useRecycleBin}</span>
                 </label>
               </div>
             </Card>
 
             <Card
-              title="Updates"
+              title={STRINGS.settings.updates}
               compact
               headerRight={
                 <Badge tone={store.updateInfo?.update_available ? "accent" : "neutral"}>
-                  {`v${store.updateInfo?.current_version ?? "0.6.5"}`}
+                  {`v${store.updateInfo?.current_version ?? "0.7.0"}`}
                 </Badge>
               }
             >
@@ -1475,7 +1585,7 @@ export default function App() {
                   checked={store.autoCheckUpdates}
                   onChange={(e) => store.setAutoCheckUpdates(e.target.checked)}
                 />
-                <span>Check automatically on launch</span>
+                <span>{STRINGS.settings.autoCheck}</span>
               </label>
               <div className="row wrap">
                 <Button
@@ -1486,7 +1596,9 @@ export default function App() {
                   icon={<RefreshCw size={16} strokeWidth={1.5} />}
                   onClick={() => void runCheckForUpdate(false)}
                 >
-                  {store.updateStatus === "checking" ? "Checking..." : "Check for updates"}
+                  {store.updateStatus === "checking"
+                    ? STRINGS.settings.checking
+                    : STRINGS.settings.checkNow}
                 </Button>
                 {store.updateInfo?.update_available &&
                   store.updateInfo.asset_url &&
@@ -1507,9 +1619,7 @@ export default function App() {
               {store.updateMessage && <Mono muted>{store.updateMessage}</Mono>}
             </Card>
 
-            <p className="body-sm">
-              Uses Storage Access Framework permissions and private app storage.
-            </p>
+            <p className="body-sm">{STRINGS.settings.storageNoteBody}</p>
           </>
         )}
         {!hasBottomBar && store.screen !== "home" && store.screen !== "settings" && (
@@ -1533,14 +1643,14 @@ export default function App() {
                 disabled={store.isRunning || missingRequiredPaths}
                 icon={<Play size={16} strokeWidth={1.5} />}
               >
-                {store.direction === "extract" ? "Extract" : "Compress"}
+                {store.direction === "extract"
+                  ? STRINGS.preflight.startOpen
+                  : STRINGS.preflight.startCompress}
               </Button>
             ) : (
               <HoldToConfirmButton
                 className="bottom-action-bar__primary"
-                label={`Hold to ${store.direction === "extract" ? "Extract" : "Compress"} (${
-                  store.mode === "SpaceSaver" ? "Space-saver" : "Move-on-finish"
-                })`}
+                label={`${STRINGS.preflight.holdToConfirm} (${STRINGS.modes[store.mode]})`}
                 disabled={store.isRunning || missingRequiredPaths}
                 onConfirm={() => void executeJob()}
               />
@@ -1557,7 +1667,7 @@ export default function App() {
                     handleBack();
                   }}
                 >
-                  Back to Preflight
+                  {STRINGS.progress.backToCheck}
                 </Button>
                 <Button
                   variant="primary"
@@ -1565,7 +1675,7 @@ export default function App() {
                   icon={<RotateCcw size={16} strokeWidth={1.5} />}
                   onClick={() => void executeJob()}
                 >
-                  Retry
+                  {STRINGS.progress.retryBtn}
                 </Button>
               </>
             ) : (
@@ -1576,7 +1686,7 @@ export default function App() {
                   icon={<Pause size={16} strokeWidth={1.5} />}
                   onClick={() => void handlePause()}
                 >
-                  Pause
+                  {STRINGS.progress.pauseBtn}
                 </Button>
                 <Button
                   variant="destructive"
@@ -1585,7 +1695,7 @@ export default function App() {
                   icon={<X size={16} strokeWidth={1.5} />}
                   onClick={() => void handleCancel()}
                 >
-                  Cancel
+                  {STRINGS.progress.cancelBtn}
                 </Button>
               </>
             ))}
@@ -1599,14 +1709,14 @@ export default function App() {
                 icon={<RotateCcw size={16} strokeWidth={1.5} />}
                 onClick={() => void handleResume()}
               >
-                Resume
+                {STRINGS.resume.continueBtn}
               </Button>
               <Button
                 className="bottom-action-bar__btn"
                 disabled={store.isRunning}
                 onClick={() => void handleStopAndKeep()}
               >
-                Keep done
+                {STRINGS.resume.stopKeepBtn}
               </Button>
             </>
           )}
@@ -1618,7 +1728,7 @@ export default function App() {
               icon={<Check size={16} strokeWidth={1.5} />}
               onClick={store.clearDropped}
             >
-              Done
+              {STRINGS.done.doneBtn}
             </Button>
           )}
         </div>

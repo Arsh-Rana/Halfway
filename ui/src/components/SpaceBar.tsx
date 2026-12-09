@@ -1,3 +1,4 @@
+import { STRINGS } from "../strings";
 import { Mono } from "./Mono";
 import { ProgressEvent } from "../types";
 
@@ -42,7 +43,8 @@ export function SpaceBar({
   const remainingWidth = remainingFrac * 50;
   const freedWidth = freedFrac * 50;
 
-  const primaryVerb = direction === "extract" ? "Extracted" : "Compressed";
+  const primaryVerb =
+    direction === "extract" ? STRINGS.progress.openedVerb : STRINGS.progress.compressedVerb;
 
   return (
     <div className={`fold-spacebar ${className}`.trim()}>
@@ -54,11 +56,11 @@ export function SpaceBar({
           </span>
           <span className="fold-spacebar__key">
             <span className="fold-spacebar__swatch fold-spacebar__swatch--remaining" />
-            <span>Remaining</span>
+            <span>{STRINGS.progress.remaining}</span>
           </span>
           <span className="fold-spacebar__key">
             <span className="fold-spacebar__swatch fold-spacebar__swatch--freed" />
-            <span>Space freed</span>
+            <span>{STRINGS.progress.spaceFreedLabel}</span>
           </span>
         </div>
         <Mono muted>

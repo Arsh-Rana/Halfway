@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
 import { Archive, FolderOpen } from "lucide-react";
+import { STRINGS } from "../strings";
 import { Button } from "./Button";
 
 export interface MagicDetection {
@@ -197,9 +198,7 @@ export function DropZone({
       onDrop={handleDrop}
     >
       <p className="fold-dropzone__prompt">
-        {direction === "extract"
-          ? "Drop an archive or select one to extract"
-          : "Drop a folder or files to compress"}
+        {direction === "extract" ? STRINGS.home.openPrompt : STRINGS.home.compressPrompt}
       </p>
       <div className="row wrap">
         {direction === "extract" ? (
@@ -212,7 +211,7 @@ export function DropZone({
               onPickExtractArchive ? onPickExtractArchive() : archiveInputRef.current?.click()
             }
           >
-            Select archive
+            {STRINGS.home.selectCompressedFile}
           </Button>
         ) : (
           <>
@@ -225,7 +224,7 @@ export function DropZone({
                 onPickCompressFolder ? onPickCompressFolder() : compressInputRef.current?.click()
               }
             >
-              Select folder
+              {STRINGS.home.selectFolder}
             </Button>
             <Button
               size="sm"
@@ -235,7 +234,7 @@ export function DropZone({
                 onPickCompressFiles ? onPickCompressFiles() : compressInputRef.current?.click()
               }
             >
-              Select files
+              {STRINGS.home.selectFiles}
             </Button>
           </>
         )}

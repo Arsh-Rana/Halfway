@@ -1,3 +1,5 @@
+import { STRINGS } from "../strings";
+
 export interface JournalIndicatorProps {
   lastRecord: number | null;
   pulseKey: number;
@@ -11,8 +13,8 @@ export function JournalIndicator({
 }: JournalIndicatorProps) {
   const tooltip =
     lastRecord !== null
-      ? `Last synced record #${lastRecord}`
-      : "Journal idle (no synced records)";
+      ? `Saved checkpoint #${lastRecord}`
+      : "Ready to save checkpoints";
 
   return (
     <div
@@ -24,7 +26,7 @@ export function JournalIndicator({
         key={pulseKey}
         className={`fold-journal__dot ${pulseKey > 0 ? "fold-journal__dot--pulse" : ""}`.trim()}
       />
-      <span className="fold-journal__label">Journal</span>
+      <span className="fold-journal__label">{STRINGS.progress.savedMark}</span>
     </div>
   );
 }
