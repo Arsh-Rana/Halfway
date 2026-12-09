@@ -630,11 +630,33 @@ export default function App() {
         );
       }
       if (inspection.items.some((i) => i.accepted)) {
+        setIntentRejection(null);
         navigateTo("preflight");
+      } else if (inspection.items.length > 0) {
+        const firstRejected = inspection.items[0];
+        setIntentRejection({
+          name: firstRejected.name,
+          reason: firstRejected.rejection_reason ?? "Cannot open selected item.",
+        });
       }
     } catch (err) {
       store.setStatusMessage(`Inspect error: ${String(err)}`);
     }
+  }
+
+  function extractDialogPaths(picked: unknown): string[] {
+    if (!picked) return [];
+    const arr = Array.isArray(picked) ? picked : [picked];
+    return arr
+      .map((entry) => {
+        if (typeof entry === "string") return entry.trim();
+        if (entry && typeof entry === "object" && "path" in entry) {
+          const p = (entry as { path?: unknown }).path;
+          return typeof p === "string" ? p.trim() : "";
+        }
+        return "";
+      })
+      .filter((p) => p.length > 0);
   }
 
   async function handleFilesSelected(files: FileList, intent?: "extract" | "compress") {
@@ -900,38 +922,57 @@ export default function App() {
                   multiple: false,
                   directory: false,
                   title: "Select archive to extract",
-                }).then((picked) => {
-                  if (typeof picked === "string" && picked.trim()) {
-                    void handlePathsDropped([picked]);
-                  }
-                });
+                })
+                  .then((picked) => {
+                    const list = extractDialogPaths(picked);
+                    if (list.length > 0) {
+                      void handlePathsDropped(list);
+                    }
+                  })
+                  .catch((err) => {
+                    setIntentRejection({
+                      name: "File picker",
+                      reason: String(err),
+                    });
+                  });
               }}
               onPickCompressFolder={() => {
                 void openDialog({
                   multiple: false,
                   directory: true,
                   title: "Select folder to compress",
-                }).then((picked) => {
-                  if (typeof picked === "string" && picked.trim()) {
-                    void handlePathsDropped([picked]);
-                  }
-                });
+                })
+                  .then((picked) => {
+                    const list = extractDialogPaths(picked);
+                    if (list.length > 0) {
+                      void handlePathsDropped(list);
+                    }
+                  })
+                  .catch((err) => {
+                    setIntentRejection({
+                      name: "Folder picker",
+                      reason: String(err),
+                    });
+                  });
               }}
               onPickCompressFiles={() => {
                 void openDialog({
                   multiple: true,
                   directory: false,
                   title: "Select files to compress",
-                }).then((picked) => {
-                  const list = Array.isArray(picked)
-                    ? picked
-                    : typeof picked === "string"
-                      ? [picked]
-                      : [];
-                  if (list.length > 0) {
-                    void handlePathsDropped(list);
-                  }
-                });
+                })
+                  .then((picked) => {
+                    const list = extractDialogPaths(picked);
+                    if (list.length > 0) {
+                      void handlePathsDropped(list);
+                    }
+                  })
+                  .catch((err) => {
+                    setIntentRejection({
+                      name: "File picker",
+                      reason: String(err),
+                    });
+                  });
               }}
               externalDragOver={nativeDragOver}
               disabled={store.isRunning}
@@ -1424,7 +1465,7 @@ export default function App() {
               compact
               headerRight={
                 <Badge tone={store.updateInfo?.update_available ? "accent" : "neutral"}>
-                  {`v${store.updateInfo?.current_version ?? "0.6.4"}`}
+                  {`v${store.updateInfo?.current_version ?? "0.6.5"}`}
                 </Badge>
               }
             >
