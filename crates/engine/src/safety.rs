@@ -15,9 +15,9 @@ pub struct SafetyPolicy {
 impl Default for SafetyPolicy {
     fn default() -> Self {
         Self {
-            max_file_count: 100_000,
-            max_total_size: 100 * 1024 * 1024 * 1024, // 100 GiB
-            max_compression_ratio: 100.0,
+            max_file_count: usize::MAX,
+            max_total_size: u64::MAX,
+            max_compression_ratio: 10_000.0,
             allow_symlinks_outside: false,
         }
     }

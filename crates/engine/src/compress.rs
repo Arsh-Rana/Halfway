@@ -1,4 +1,10 @@
+use crc32fast::Hasher;
+use flate2::read::DeflateDecoder;
+use flate2::write::DeflateEncoder;
+use flate2::Compression;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use storage::{Journal, JournalRecord, SourceFileInfo, SourceManager, Storage};
@@ -10,7 +16,9 @@ use crate::modes::{
 use crate::safety::{compute_crc32, compute_sha256, validate_entry_path};
 use crate::zip::{
     build_central_directory_and_eocd, build_local_header_and_payload, decode_entry_payload,
-    encode_deflate, resolve_local_data_offset, ZipEntryBuildInfo, METHOD_DEFLATE, METHOD_STORED,
+    encode_deflate, patch_local_header_sizes, resolve_local_data_offset,
+    write_local_header_placeholder, StorageReader, StorageWriter, ZipEntryBuildInfo,
+    METHOD_DEFLATE, METHOD_STORED, STREAM_CHUNK_SIZE, STREAM_THRESHOLD_BYTES,
 };
 
 #[derive(Debug, Clone)]
@@ -264,104 +272,271 @@ fn run_compress_loop(
         );
 
         let src_path = Path::new(&src.rel_path);
-        let raw_data = sources.read_source(src_path)?;
+        let entry_offset = current_offset;
+        let (method, src_crc, src_sha, packed_size, next_offset) = if src.size
+            > STREAM_THRESHOLD_BYTES
+        {
+            let method = if compression_level > 0 {
+                METHOD_DEFLATE
+            } else {
+                METHOD_STORED
+            };
+            let data_offset = write_local_header_placeholder(
+                storage,
+                entry_offset,
+                &src.rel_path,
+                method,
+                src.crc32,
+                src.size,
+            )?;
 
-        // Verify source integrity against scan metadata
-        let src_crc = compute_crc32(&raw_data);
-        let src_sha = compute_sha256(&raw_data);
-        if src_crc != src.crc32 || src_sha != src.sha256 {
-            let err = EngineError::Storage(storage::StorageError::Sha256Mismatch {
-                path: src_path.to_path_buf(),
-            });
+            let mut reader = sources.open_source_reader(src_path)?;
+            let mut src_crc_hasher = Hasher::new();
+            let mut src_sha_hasher = Sha256::new();
+            let mut chunk_buf = vec![0u8; STREAM_CHUNK_SIZE];
+            let mut total_read = 0u64;
+
+            let packed_size = {
+                let mut writer = StorageWriter::new(storage, data_offset);
+                if method == METHOD_DEFLATE {
+                    let mut encoder =
+                        DeflateEncoder::new(&mut writer, Compression::new(compression_level));
+                    loop {
+                        let n = reader.read(&mut chunk_buf)?;
+                        if n == 0 {
+                            break;
+                        }
+                        total_read += n as u64;
+                        src_crc_hasher.update(&chunk_buf[..n]);
+                        src_sha_hasher.update(&chunk_buf[..n]);
+                        encoder.write_all(&chunk_buf[..n])?;
+                    }
+                    encoder.finish()?;
+                } else {
+                    loop {
+                        let n = reader.read(&mut chunk_buf)?;
+                        if n == 0 {
+                            break;
+                        }
+                        total_read += n as u64;
+                        src_crc_hasher.update(&chunk_buf[..n]);
+                        src_sha_hasher.update(&chunk_buf[..n]);
+                        writer.write_all(&chunk_buf[..n])?;
+                    }
+                }
+                writer.bytes_written()
+            };
+
+            let src_crc = src_crc_hasher.finalize();
+            let src_sha: [u8; 32] = src_sha_hasher.finalize().into();
+            if total_read != src.size || src_crc != src.crc32 || src_sha != src.sha256 {
+                let _ = storage.truncate(entry_offset);
+                let err = EngineError::Storage(storage::StorageError::Sha256Mismatch {
+                    path: src_path.to_path_buf(),
+                });
+                emit_compress_event(
+                    progress_cb,
+                    packed_map.len(),
+                    bytes_freed,
+                    current_offset,
+                    &mut peak_extra_bytes,
+                    Some(FileStatus::Failed),
+                    Some(format_failure_reason(&err)),
+                    journal.last_synced_record(),
+                );
+                return Err(err);
+            }
+
+            patch_local_header_sizes(
+                storage,
+                entry_offset,
+                src.rel_path.len(),
+                packed_size,
+                src.size,
+            )?;
+            storage.sync()?;
+
             emit_compress_event(
                 progress_cb,
                 packed_map.len(),
                 bytes_freed,
                 current_offset,
                 &mut peak_extra_bytes,
-                Some(FileStatus::Failed),
-                Some(format_failure_reason(&err)),
+                Some(FileStatus::Verifying),
+                None,
                 journal.last_synced_record(),
             );
-            return Err(err);
-        }
 
-        // Compress (use Deflate if level > 0 and it reduces size, otherwise Stored)
-        let (method, payload) = if compression_level > 0 {
-            let deflated = encode_deflate(&raw_data, compression_level)?;
-            if deflated.len() < raw_data.len() {
-                (METHOD_DEFLATE, deflated)
+            // MANDATORY READ-BACK VERIFICATION in 1 MiB chunks without whole-file buffering
+            let data_off = resolve_local_data_offset(storage, entry_offset)?;
+            let mut verify_crc_hasher = Hasher::new();
+            let mut verify_sha_hasher = Sha256::new();
+            let mut verify_len = 0u64;
+
+            if method == METHOD_DEFLATE {
+                let sr = StorageReader::new(storage, data_off, packed_size);
+                let mut decoder = DeflateDecoder::new(sr);
+                loop {
+                    let n = decoder.read(&mut chunk_buf).map_err(|e| {
+                        EngineError::InvalidArchive(format!(
+                            "Read-back deflate verification failed: {}",
+                            e
+                        ))
+                    })?;
+                    if n == 0 {
+                        break;
+                    }
+                    verify_len += n as u64;
+                    verify_crc_hasher.update(&chunk_buf[..n]);
+                    verify_sha_hasher.update(&chunk_buf[..n]);
+                }
+            } else {
+                let mut sr = StorageReader::new(storage, data_off, packed_size);
+                loop {
+                    let n = sr.read(&mut chunk_buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    verify_len += n as u64;
+                    verify_crc_hasher.update(&chunk_buf[..n]);
+                    verify_sha_hasher.update(&chunk_buf[..n]);
+                }
+            }
+
+            let verify_crc = verify_crc_hasher.finalize();
+            let verify_sha: [u8; 32] = verify_sha_hasher.finalize().into();
+            if verify_len != src.size || verify_crc != src_crc || verify_sha != src_sha {
+                let err = EngineError::Storage(storage::StorageError::Sha256Mismatch {
+                    path: src_path.to_path_buf(),
+                });
+                emit_compress_event(
+                    progress_cb,
+                    packed_map.len(),
+                    bytes_freed,
+                    current_offset,
+                    &mut peak_extra_bytes,
+                    Some(FileStatus::Failed),
+                    Some(format_failure_reason(&err)),
+                    journal.last_synced_record(),
+                );
+                return Err(err);
+            }
+
+            (
+                method,
+                src_crc,
+                src_sha,
+                packed_size,
+                data_offset + packed_size,
+            )
+        } else {
+            let raw_data = sources.read_source(src_path)?;
+
+            // Verify source integrity against scan metadata
+            let src_crc = compute_crc32(&raw_data);
+            let src_sha = compute_sha256(&raw_data);
+            if src_crc != src.crc32 || src_sha != src.sha256 {
+                let err = EngineError::Storage(storage::StorageError::Sha256Mismatch {
+                    path: src_path.to_path_buf(),
+                });
+                emit_compress_event(
+                    progress_cb,
+                    packed_map.len(),
+                    bytes_freed,
+                    current_offset,
+                    &mut peak_extra_bytes,
+                    Some(FileStatus::Failed),
+                    Some(format_failure_reason(&err)),
+                    journal.last_synced_record(),
+                );
+                return Err(err);
+            }
+
+            // Compress (use Deflate if level > 0 and it reduces size, otherwise Stored)
+            let (method, payload) = if compression_level > 0 {
+                let deflated = encode_deflate(&raw_data, compression_level)?;
+                if deflated.len() < raw_data.len() {
+                    (METHOD_DEFLATE, deflated)
+                } else {
+                    (METHOD_STORED, raw_data.clone())
+                }
             } else {
                 (METHOD_STORED, raw_data.clone())
+            };
+
+            let entry_blob = build_local_header_and_payload(
+                &src.rel_path,
+                method,
+                src_crc,
+                &payload,
+                raw_data.len() as u64,
+            );
+
+            storage.write_at(&entry_blob, entry_offset)?;
+            storage.sync()?;
+
+            emit_compress_event(
+                progress_cb,
+                packed_map.len(),
+                bytes_freed,
+                current_offset,
+                &mut peak_extra_bytes,
+                Some(FileStatus::Verifying),
+                None,
+                journal.last_synced_record(),
+            );
+
+            // MANDATORY READ-BACK VERIFICATION before journal PACKED or deleting source!
+            let data_off = resolve_local_data_offset(storage, entry_offset)?;
+            let mut read_back = vec![0u8; payload.len()];
+            let read_n = storage.read_at(&mut read_back, data_off)?;
+            if read_n < payload.len() {
+                let err = EngineError::InvalidArchive("Read-back verification truncated".into());
+                emit_compress_event(
+                    progress_cb,
+                    packed_map.len(),
+                    bytes_freed,
+                    current_offset,
+                    &mut peak_extra_bytes,
+                    Some(FileStatus::Failed),
+                    Some(format_failure_reason(&err)),
+                    journal.last_synced_record(),
+                );
+                return Err(err);
             }
-        } else {
-            (METHOD_STORED, raw_data.clone())
+
+            let decoded =
+                decode_entry_payload(&read_back, method, raw_data.len() as u64, u64::MAX)?;
+            let verify_crc = compute_crc32(&decoded);
+            let verify_sha = compute_sha256(&decoded);
+            if verify_crc != src_crc || verify_sha != src_sha {
+                let err = EngineError::Storage(storage::StorageError::Sha256Mismatch {
+                    path: src_path.to_path_buf(),
+                });
+                emit_compress_event(
+                    progress_cb,
+                    packed_map.len(),
+                    bytes_freed,
+                    current_offset,
+                    &mut peak_extra_bytes,
+                    Some(FileStatus::Failed),
+                    Some(format_failure_reason(&err)),
+                    journal.last_synced_record(),
+                );
+                return Err(err);
+            }
+
+            let packed_size = payload.len() as u64;
+            (
+                method,
+                src_crc,
+                src_sha,
+                packed_size,
+                entry_offset + entry_blob.len() as u64,
+            )
         };
 
-        let entry_blob = build_local_header_and_payload(
-            &src.rel_path,
-            method,
-            src_crc,
-            &payload,
-            raw_data.len() as u64,
-        );
-
-        let entry_offset = current_offset;
-        storage.write_at(&entry_blob, entry_offset)?;
-        storage.sync()?;
-
-        emit_compress_event(
-            progress_cb,
-            packed_map.len(),
-            bytes_freed,
-            current_offset,
-            &mut peak_extra_bytes,
-            Some(FileStatus::Verifying),
-            None,
-            journal.last_synced_record(),
-        );
-
-        // MANDATORY READ-BACK VERIFICATION before journal PACKED or deleting source!
-        let data_off = resolve_local_data_offset(storage, entry_offset)?;
-        let mut read_back = vec![0u8; payload.len()];
-        let read_n = storage.read_at(&mut read_back, data_off)?;
-        if read_n < payload.len() {
-            let err = EngineError::InvalidArchive("Read-back verification truncated".into());
-            emit_compress_event(
-                progress_cb,
-                packed_map.len(),
-                bytes_freed,
-                current_offset,
-                &mut peak_extra_bytes,
-                Some(FileStatus::Failed),
-                Some(format_failure_reason(&err)),
-                journal.last_synced_record(),
-            );
-            return Err(err);
-        }
-
-        let decoded = decode_entry_payload(&read_back, method, raw_data.len() as u64, u64::MAX)?;
-        let verify_crc = compute_crc32(&decoded);
-        let verify_sha = compute_sha256(&decoded);
-        if verify_crc != src_crc || verify_sha != src_sha {
-            let err = EngineError::Storage(storage::StorageError::Sha256Mismatch {
-                path: src_path.to_path_buf(),
-            });
-            emit_compress_event(
-                progress_cb,
-                packed_map.len(),
-                bytes_freed,
-                current_offset,
-                &mut peak_extra_bytes,
-                Some(FileStatus::Failed),
-                Some(format_failure_reason(&err)),
-                journal.last_synced_record(),
-            );
-            return Err(err);
-        }
-
-        let packed_size = payload.len() as u64;
-        current_offset = entry_offset + entry_blob.len() as u64;
+        current_offset = next_offset;
 
         if mode != OperationMode::Safe {
             journal.append(&JournalRecord::CompressPacked {
