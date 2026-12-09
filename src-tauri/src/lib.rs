@@ -14,8 +14,8 @@ use engine::{
     ProgressEvent, RecoveryReport, RecoveryState, SafetyPolicy, StorageAdvice,
 };
 use storage::{
-    is_permission_or_media_lost, probe_space_saver_support, DirOutput, FileJournal,
-    FileSourceManager, FileStorage, Journal, JournalEntryMeta, JournalRecord, Output,
+    check_fat32_4gb_limit, is_permission_or_media_lost, probe_space_saver_support, DirOutput,
+    FileJournal, FileSourceManager, FileStorage, Journal, JournalEntryMeta, JournalRecord, Output,
     SpaceSaverProbeResult, Storage,
 };
 
@@ -1952,6 +1952,42 @@ mod commands {
     }
 
     #[tauri::command]
+    pub fn check_output_fs_limit(target_path: String, estimated_bytes: u64) -> Option<String> {
+        let p = PathBuf::from(&target_path);
+        let dir = p
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .unwrap_or(&p);
+        check_fat32_4gb_limit(dir, estimated_bytes)
+    }
+
+    #[derive(serde::Serialize)]
+    pub struct PagedEntries {
+        pub total: u64,
+        pub offset: u64,
+        pub items: Vec<JournalEntryMeta>,
+    }
+
+    #[tauri::command]
+    pub fn list_archive_entries(
+        archive_path: String,
+        offset: u64,
+        limit: u64,
+    ) -> Result<PagedEntries, String> {
+        let overview = inspect_archive(archive_path)?;
+        let total = overview.entries.len() as u64;
+        let start = (offset as usize).min(overview.entries.len());
+        let end = start
+            .saturating_add(limit as usize)
+            .min(overview.entries.len());
+        Ok(PagedEntries {
+            total,
+            offset,
+            items: overview.entries[start..end].to_vec(),
+        })
+    }
+
+    #[tauri::command]
     pub fn get_profiles_catalog(
         profiles: State<'_, ProfileStore>,
     ) -> Result<ProfileCatalog, String> {
@@ -2102,6 +2138,8 @@ pub fn run() {
             commands::run_resume_compress,
             commands::check_for_update,
             commands::install_update,
+            commands::check_output_fs_limit,
+            commands::list_archive_entries,
             commands::get_profiles_catalog,
             commands::set_active_profile,
             commands::create_profile,

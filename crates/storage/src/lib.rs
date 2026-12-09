@@ -14,8 +14,8 @@ pub use journal::{
     parse_and_verify_lines, JournalEntryMeta, JournalEnvelope, JournalRecord, SourceFileInfo,
 };
 pub use probe::{
-    evaluate_probe_measurements, free_bytes_at, probe_space_saver_support, probe_storage_provider,
-    probe_storage_provider_with_size, SpaceSaverProbeResult,
+    check_fat32_4gb_limit, evaluate_probe_measurements, free_bytes_at, probe_space_saver_support,
+    probe_storage_provider, probe_storage_provider_with_size, SpaceSaverProbeResult,
 };
 pub use real::{
     read_motw_stream, write_motw_stream, DirOutput, FileJournal, FileSourceManager, FileStorage,

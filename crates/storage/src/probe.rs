@@ -250,6 +250,71 @@ pub fn free_bytes_at(_dir: &Path) -> Result<u64, StorageError> {
     ))
 }
 
+pub const FAT32_MAX_FILE_BYTES: u64 = 4_294_967_295; // 4 GiB - 1
+
+#[cfg(target_os = "windows")]
+pub fn check_fat32_4gb_limit(dir: &Path, estimated_bytes: u64) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Component;
+
+    if estimated_bytes < FAT32_MAX_FILE_BYTES {
+        return None;
+    }
+
+    extern "system" {
+        fn GetVolumeInformationW(
+            lpRootPathName: *const u16,
+            lpVolumeNameBuffer: *mut u16,
+            nVolumeNameSize: u32,
+            lpVolumeSerialNumber: *mut u32,
+            lpMaximumComponentLength: *mut u32,
+            lpFileSystemFlags: *mut u32,
+            lpFileSystemNameBuffer: *mut u16,
+            nFileSystemNameSize: u32,
+        ) -> i32;
+    }
+
+    let root = match dir.components().next() {
+        Some(Component::Prefix(p)) => format!("{}\\", p.as_os_str().to_string_lossy()),
+        _ => return None,
+    };
+    let wide_root: Vec<u16> = std::ffi::OsStr::new(&root)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut fs_name = [0u16; 64];
+    let ok = unsafe {
+        GetVolumeInformationW(
+            wide_root.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            fs_name.as_mut_ptr(),
+            fs_name.len() as u32,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let len = fs_name
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(fs_name.len());
+    let fs_str = String::from_utf16_lossy(&fs_name[..len]);
+    if fs_str.eq_ignore_ascii_case("FAT32") {
+        Some("This drive uses FAT32, which cannot hold a single file over 4 GB. Split the output into parts or pick another drive.".to_string())
+    } else {
+        None
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn check_fat32_4gb_limit(_dir: &Path, _estimated_bytes: u64) -> Option<String> {
+    None
+}
+
 // Unused File import silencer if needed
 #[allow(dead_code)]
 fn _keep_file_type(_: &File) {}
