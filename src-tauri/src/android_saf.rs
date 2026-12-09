@@ -22,6 +22,7 @@ struct AndroidRuntimeState {
     service_class: GlobalRef,
     saf_helper_class: GlobalRef,
     updater_class: GlobalRef,
+    activity_class: GlobalRef,
     files_dir: PathBuf,
     cache_dir: PathBuf,
 }
@@ -788,6 +789,12 @@ pub extern "system" fn Java_app_fold_archiver_FoldJni_nativeInitAndroidRuntime(
     let Ok(upd_ref) = env.new_global_ref(upd_cls) else {
         return;
     };
+    let Ok(act_cls) = env.find_class("app/fold/archiver/MainActivity") else {
+        return;
+    };
+    let Ok(act_ref) = env.new_global_ref(act_cls) else {
+        return;
+    };
     let Ok(fd_jstr) = env.get_string(&files_dir) else {
         return;
     };
@@ -803,9 +810,36 @@ pub extern "system" fn Java_app_fold_archiver_FoldJni_nativeInitAndroidRuntime(
         service_class: svc_ref,
         saf_helper_class: saf_ref,
         updater_class: upd_ref,
+        activity_class: act_ref,
         files_dir: f_dir,
         cache_dir: c_dir,
     });
+}
+
+fn call_activity_picker(method_name: &str) -> Result<Option<String>, String> {
+    let rt = ANDROID_RUNTIME
+        .get()
+        .ok_or_else(|| "Android runtime not initialized".to_string())?;
+    let mut env = rt.jvm.attach_current_thread().map_err(|e| e.to_string())?;
+    let cls = unsafe { JClass::from_raw(rt.activity_class.as_obj().as_raw()) };
+    let val = env
+        .call_static_method(&cls, method_name, "()Ljava/lang/String;", &[])
+        .map_err(|e| format_jni_exception(&mut env, &format!("{} failed: {}", method_name, e)))?;
+    let obj = val.l().map_err(|e| e.to_string())?;
+    if obj.is_null() {
+        return Ok(None);
+    }
+    let jstr = JString::from(obj);
+    let s: String = env.get_string(&jstr).map_err(|e| e.to_string())?.into();
+    Ok(if s.is_empty() { None } else { Some(s) })
+}
+
+pub(crate) fn pick_tree_uri() -> Result<Option<String>, String> {
+    call_activity_picker("pickTreeUriBlocking")
+}
+
+pub(crate) fn pick_document_uri() -> Result<Option<String>, String> {
+    call_activity_picker("pickDocumentUriBlocking")
 }
 
 #[no_mangle]

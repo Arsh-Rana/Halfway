@@ -1,5 +1,5 @@
 import React, { useRef, useState } from "react";
-import { Archive, FolderOpen } from "lucide-react";
+import { FolderOpen } from "lucide-react";
 import { STRINGS } from "../strings";
 import { Button } from "./Button";
 
@@ -142,29 +142,22 @@ export function detectMagicFromBytes(buf: Uint8Array, fileName: string, size: nu
 }
 
 export interface DropZoneProps {
-  direction?: "extract" | "compress";
   onFilesSelected: (files: FileList, intent?: "extract" | "compress") => void;
   onPickExtractArchive?: () => void;
-  onPickCompressFolder?: () => void;
-  onPickCompressFiles?: () => void;
   externalDragOver?: boolean;
   disabled?: boolean;
   className?: string;
 }
 
 export function DropZone({
-  direction = "extract",
   onFilesSelected,
   onPickExtractArchive,
-  onPickCompressFolder,
-  onPickCompressFiles,
   externalDragOver = false,
   disabled = false,
   className = "",
 }: DropZoneProps) {
   const [localDragOver, setLocalDragOver] = useState(false);
   const archiveInputRef = useRef<HTMLInputElement>(null);
-  const compressInputRef = useRef<HTMLInputElement>(null);
 
   const isDragOver = localDragOver || externalDragOver;
 
@@ -197,47 +190,19 @@ export function DropZone({
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      <p className="fold-dropzone__prompt">
-        {direction === "extract" ? STRINGS.home.openPrompt : STRINGS.home.compressPrompt}
-      </p>
+      <p className="fold-dropzone__prompt">{STRINGS.home.openPrompt}</p>
       <div className="row wrap">
-        {direction === "extract" ? (
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={disabled}
-            icon={<FolderOpen size={16} strokeWidth={1.5} />}
-            onClick={() =>
-              onPickExtractArchive ? onPickExtractArchive() : archiveInputRef.current?.click()
-            }
-          >
-            {STRINGS.home.selectCompressedFile}
-          </Button>
-        ) : (
-          <>
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={disabled}
-              icon={<FolderOpen size={16} strokeWidth={1.5} />}
-              onClick={() =>
-                onPickCompressFolder ? onPickCompressFolder() : compressInputRef.current?.click()
-              }
-            >
-              {STRINGS.home.selectFolder}
-            </Button>
-            <Button
-              size="sm"
-              disabled={disabled}
-              icon={<Archive size={16} strokeWidth={1.5} />}
-              onClick={() =>
-                onPickCompressFiles ? onPickCompressFiles() : compressInputRef.current?.click()
-              }
-            >
-              {STRINGS.home.selectFiles}
-            </Button>
-          </>
-        )}
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={disabled}
+          icon={<FolderOpen size={16} strokeWidth={1.5} />}
+          onClick={() =>
+            onPickExtractArchive ? onPickExtractArchive() : archiveInputRef.current?.click()
+          }
+        >
+          {STRINGS.home.selectCompressedFile}
+        </Button>
       </div>
 
       <input
@@ -248,18 +213,6 @@ export function DropZone({
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
             onFilesSelected(e.target.files, "extract");
-            e.target.value = "";
-          }
-        }}
-      />
-      <input
-        ref={compressInputRef}
-        type="file"
-        hidden
-        multiple
-        onChange={(e) => {
-          if (e.target.files && e.target.files.length > 0) {
-            onFilesSelected(e.target.files, "compress");
             e.target.value = "";
           }
         }}

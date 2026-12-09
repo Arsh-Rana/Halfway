@@ -1212,13 +1212,15 @@ mod commands {
     }
 
     #[tauri::command]
-    pub fn pause_current_job(cancel_state: State<CancelState>) {
-        cancel_state.0.request_pause(Some("Paused by user".into()));
+    pub fn pause_current_job(cancel_state: State<CancelState>, registry: State<'_, JobRegistry>) {
+        cancel_state.0.request_pause(Some("Paused by you".into()));
+        registry.pause_all("Paused by you");
     }
 
     #[tauri::command]
-    pub fn cancel_current_job(cancel_state: State<CancelState>) {
+    pub fn cancel_current_job(cancel_state: State<CancelState>, registry: State<'_, JobRegistry>) {
         cancel_state.0.request_cancel();
+        registry.cancel_all();
     }
 
     fn open_extract_storage(
@@ -1968,6 +1970,64 @@ mod commands {
     }
 
     #[tauri::command]
+    pub async fn pick_extract_folder() -> Result<Option<String>, String> {
+        #[cfg(target_os = "android")]
+        {
+            return tauri::async_runtime::spawn_blocking(android_saf::pick_tree_uri)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Ok(None)
+        }
+    }
+
+    #[tauri::command]
+    pub async fn pick_extract_file() -> Result<Option<String>, String> {
+        #[cfg(target_os = "android")]
+        {
+            return tauri::async_runtime::spawn_blocking(android_saf::pick_document_uri)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Ok(None)
+        }
+    }
+
+    #[tauri::command]
+    pub fn open_output_folder(path: String) -> Result<(), String> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() || trimmed.starts_with("content://") {
+            return Ok(());
+        }
+        #[cfg(target_os = "windows")]
+        {
+            std::process::Command::new("explorer")
+                .arg(trimmed)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            std::process::Command::new("open")
+                .arg(trimmed)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+        #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+        {
+            std::process::Command::new("xdg-open")
+                .arg(trimmed)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    #[tauri::command]
     pub fn check_output_fs_limit(target_path: String, estimated_bytes: u64) -> Option<String> {
         let p = PathBuf::from(&target_path);
         let dir = p
@@ -2154,6 +2214,9 @@ pub fn run() {
             commands::run_resume_compress,
             commands::check_for_update,
             commands::install_update,
+            commands::pick_extract_folder,
+            commands::pick_extract_file,
+            commands::open_output_folder,
             commands::check_output_fs_limit,
             commands::list_archive_entries,
             commands::get_profiles_catalog,

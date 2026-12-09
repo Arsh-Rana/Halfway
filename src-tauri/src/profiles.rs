@@ -499,6 +499,20 @@ impl JobRegistry {
         }
     }
 
+    pub fn pause_all(&self, reason: &str) {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        for slot in inner.running.values() {
+            slot.control.request_pause(Some(reason.to_string()));
+        }
+    }
+
+    pub fn cancel_all(&self) {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        for slot in inner.running.values() {
+            slot.control.request_cancel();
+        }
+    }
+
     pub fn list_for_profile(&self, profile_id: &str) -> Vec<JobRecord> {
         let clean_profile = sanitize_profile_id(profile_id);
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());

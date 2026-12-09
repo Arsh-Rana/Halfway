@@ -7,12 +7,82 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import java.io.File
+import java.lang.ref.WeakReference
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class MainActivity : TauriActivity() {
     override val handleBackNavigation: Boolean = true
 
+    private var pendingPickerLatch: CountDownLatch? = null
+    @Volatile
+    private var pendingPickerResult: String? = null
+
+    private val openTreeLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    )
+                } catch (_: SecurityException) {
+                }
+                pendingPickerResult = uri.toString()
+            } else {
+                pendingPickerResult = null
+            }
+            pendingPickerLatch?.countDown()
+        }
+
+    private val openDocumentLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                } catch (_: SecurityException) {
+                }
+                pendingPickerResult = uri.toString()
+            } else {
+                pendingPickerResult = null
+            }
+            pendingPickerLatch?.countDown()
+        }
+
+    companion object {
+        @Volatile
+        private var instanceRef: WeakReference<MainActivity>? = null
+
+        @JvmStatic
+        fun pickTreeUriBlocking(): String? {
+            val act = instanceRef?.get() ?: return null
+            val latch = CountDownLatch(1)
+            act.pendingPickerResult = null
+            act.pendingPickerLatch = latch
+            act.runOnUiThread { act.openTreeLauncher.launch(null) }
+            latch.await(180, TimeUnit.SECONDS)
+            return act.pendingPickerResult
+        }
+
+        @JvmStatic
+        fun pickDocumentUriBlocking(): String? {
+            val act = instanceRef?.get() ?: return null
+            val latch = CountDownLatch(1)
+            act.pendingPickerResult = null
+            act.pendingPickerLatch = latch
+            act.runOnUiThread { act.openDocumentLauncher.launch(arrayOf("*/*")) }
+            latch.await(180, TimeUnit.SECONDS)
+            return act.pendingPickerResult
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        instanceRef = WeakReference(this)
         cleanupPreviousVersionData()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
