@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Archive,
@@ -645,6 +646,13 @@ export default function App() {
       return;
     }
 
+    if ("__TAURI_INTERNALS__" in window) {
+      store.setStatusMessage(
+        "Could not read full path from browser picker; use Select archive or Select folder."
+      );
+      return;
+    }
+
     const items: DroppedItemInfo[] = [];
     for (const f of Array.from(files)) {
       const head = new Uint8Array(await f.slice(0, 32).arrayBuffer());
@@ -885,7 +893,46 @@ export default function App() {
             )}
 
             <DropZone
+              direction={store.direction}
               onFilesSelected={(files, intent) => void handleFilesSelected(files, intent)}
+              onPickExtractArchive={() => {
+                void openDialog({
+                  multiple: false,
+                  directory: false,
+                  title: "Select archive to extract",
+                }).then((picked) => {
+                  if (typeof picked === "string" && picked.trim()) {
+                    void handlePathsDropped([picked]);
+                  }
+                });
+              }}
+              onPickCompressFolder={() => {
+                void openDialog({
+                  multiple: false,
+                  directory: true,
+                  title: "Select folder to compress",
+                }).then((picked) => {
+                  if (typeof picked === "string" && picked.trim()) {
+                    void handlePathsDropped([picked]);
+                  }
+                });
+              }}
+              onPickCompressFiles={() => {
+                void openDialog({
+                  multiple: true,
+                  directory: false,
+                  title: "Select files to compress",
+                }).then((picked) => {
+                  const list = Array.isArray(picked)
+                    ? picked
+                    : typeof picked === "string"
+                      ? [picked]
+                      : [];
+                  if (list.length > 0) {
+                    void handlePathsDropped(list);
+                  }
+                });
+              }}
               externalDragOver={nativeDragOver}
               disabled={store.isRunning}
             />
@@ -995,12 +1042,12 @@ export default function App() {
               </Card>
             )}
 
-            <Card title="Exact Space Preflight" compact>
-              <p className="body-sm">
-                {dryRun
-                  ? dryRun.preflight_summary
-                  : compressDryRun?.summary ?? "Review space requirements and mode before starting."}
-              </p>
+            <Card title="Storage check" compact>
+              {(dryRun?.preflight_summary || compressDryRun?.summary) && (
+                <p className="body-sm">
+                  {dryRun ? dryRun.preflight_summary : compressDryRun?.summary}
+                </p>
+              )}
               <div className="dry-run-grid">
                 <div className="dry-run-cell">
                   <span className="field__label">Files</span>
@@ -1010,7 +1057,7 @@ export default function App() {
                 </div>
                 <div className="dry-run-cell">
                   <span className="field__label">
-                    {store.direction === "extract" ? "Archive / Uncompressed" : "Source size"}
+                    {store.direction === "extract" ? "Archive / Extracted" : "Source size"}
                   </span>
                   <Mono>
                     {dryRun
@@ -1020,9 +1067,7 @@ export default function App() {
                 </div>
                 <div className="dry-run-cell">
                   <span className="field__label">
-                    {store.direction === "extract"
-                      ? "Needs free (Space-saver)"
-                      : "Peak (Space-saver)"}
+                    {store.direction === "extract" ? "Free space needed" : "Peak space"}
                   </span>
                   <Mono>
                     {dryRun
@@ -1032,9 +1077,7 @@ export default function App() {
                 </div>
                 <div className="dry-run-cell">
                   <span className="field__label">
-                    {store.direction === "extract"
-                      ? "Saves vs normal (2x)"
-                      : "Space-saver vs normal (2x)"}
+                    {store.direction === "extract" ? "Space saved" : "Halfway vs normal"}
                   </span>
                   <Mono>
                     {dryRun
@@ -1045,10 +1088,7 @@ export default function App() {
               </div>
             </Card>
 
-            <Card
-              title={store.direction === "extract" ? "Mode & Destination" : "Mode & Output"}
-              compact
-            >
+            <Card title="Options" compact>
               <div className="field">
                 <span className="field__label">Mode</span>
                 <ModeSegmentedControl
@@ -1064,19 +1104,51 @@ export default function App() {
                 <label className="field__label" htmlFor="preflight-target">
                   {store.direction === "extract" ? "Destination folder" : "Output archive"}
                 </label>
-                <input
-                  id="preflight-target"
-                  type="text"
-                  className="input mono"
-                  placeholder={store.direction === "extract" ? "content://tree/..." : "bundle.zip"}
-                  value={store.direction === "extract" ? store.destDir : store.archivePath}
-                  onChange={(e) =>
-                    store.direction === "extract"
-                      ? store.setDestDir(e.target.value)
-                      : store.setArchivePath(e.target.value)
-                  }
-                  onBlur={(e) => void handleProbePath(e.target.value)}
-                />
+                <div className="row">
+                  <input
+                    id="preflight-target"
+                    type="text"
+                    className="input mono"
+                    placeholder={store.direction === "extract" ? "Choose destination folder" : "bundle.zip"}
+                    value={store.direction === "extract" ? store.destDir : store.archivePath}
+                    onChange={(e) =>
+                      store.direction === "extract"
+                        ? store.setDestDir(e.target.value)
+                        : store.setArchivePath(e.target.value)
+                    }
+                    onBlur={(e) => void handleProbePath(e.target.value)}
+                  />
+                  <Button
+                    size="sm"
+                    disabled={store.isRunning}
+                    onClick={() => {
+                      if (store.direction === "extract") {
+                        void openDialog({
+                          multiple: false,
+                          directory: true,
+                          title: "Select destination folder",
+                        }).then((picked) => {
+                          if (typeof picked === "string" && picked.trim()) {
+                            store.setDestDir(picked);
+                            void handleProbePath(picked);
+                          }
+                        });
+                      } else {
+                        void saveDialog({
+                          defaultPath: store.archivePath || "archive.zip",
+                          title: "Save output archive",
+                        }).then((picked) => {
+                          if (typeof picked === "string" && picked.trim()) {
+                            store.setArchivePath(picked);
+                            void handleProbePath(picked);
+                          }
+                        });
+                      }
+                    }}
+                  >
+                    Browse
+                  </Button>
+                </div>
               </div>
 
               <div className="options-row">
@@ -1087,7 +1159,7 @@ export default function App() {
                       checked={store.useRecycleBin}
                       onChange={(e) => store.setUseRecycleBin(e.target.checked)}
                     />
-                    <span>Move originals to Recycle Bin before final delete</span>
+                    <span>Use Recycle Bin</span>
                   </label>
                 ) : (
                   <label className="checkbox">
@@ -1096,7 +1168,7 @@ export default function App() {
                       checked={store.enableDedup}
                       onChange={(e) => store.setEnableDedup(e.target.checked)}
                     />
-                    <span>Deduplicate identical files via hard-link</span>
+                    <span>Deduplicate identical files</span>
                   </label>
                 )}
               </div>
@@ -1140,7 +1212,7 @@ export default function App() {
 
         {store.screen === "progress" && (
           <>
-            <Card title="Disk & Progress" compact>
+            <Card title="Progress" compact>
               <FreedCounter
                 progress={store.progress}
                 journalSeq={store.journalSeq}
@@ -1352,7 +1424,7 @@ export default function App() {
               compact
               headerRight={
                 <Badge tone={store.updateInfo?.update_available ? "accent" : "neutral"}>
-                  {`v${store.updateInfo?.current_version ?? "0.6.3"}`}
+                  {`v${store.updateInfo?.current_version ?? "0.6.4"}`}
                 </Badge>
               }
             >

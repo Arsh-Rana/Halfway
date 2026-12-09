@@ -1,6 +1,6 @@
 [package]
 name = "fold-tauri"
-version = "0.6.3"
+version = "0.6.4"
 description = "Halfway - Pack and unpack archives without doubling disk usage"
 edition = "2021"
 license = "MIT OR Apache-2.0"
@@ -20,6 +20,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 storage = { package = "fold-storage", path = "../crates/storage" }

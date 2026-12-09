@@ -141,14 +141,22 @@ export function detectMagicFromBytes(buf: Uint8Array, fileName: string, size: nu
 }
 
 export interface DropZoneProps {
+  direction?: "extract" | "compress";
   onFilesSelected: (files: FileList, intent?: "extract" | "compress") => void;
+  onPickExtractArchive?: () => void;
+  onPickCompressFolder?: () => void;
+  onPickCompressFiles?: () => void;
   externalDragOver?: boolean;
   disabled?: boolean;
   className?: string;
 }
 
 export function DropZone({
+  direction = "extract",
   onFilesSelected,
+  onPickExtractArchive,
+  onPickCompressFolder,
+  onPickCompressFiles,
   externalDragOver = false,
   disabled = false,
   className = "",
@@ -189,26 +197,48 @@ export function DropZone({
       onDrop={handleDrop}
     >
       <p className="fold-dropzone__prompt">
-        Select an archive to extract, or a folder/files to compress
+        {direction === "extract"
+          ? "Drop an archive or select one to extract"
+          : "Drop a folder or files to compress"}
       </p>
       <div className="row wrap">
-        <Button
-          size="sm"
-          variant="primary"
-          disabled={disabled}
-          icon={<FolderOpen size={16} strokeWidth={1.5} />}
-          onClick={() => archiveInputRef.current?.click()}
-        >
-          Extract archive
-        </Button>
-        <Button
-          size="sm"
-          disabled={disabled}
-          icon={<Archive size={16} strokeWidth={1.5} />}
-          onClick={() => compressInputRef.current?.click()}
-        >
-          Compress folder/files
-        </Button>
+        {direction === "extract" ? (
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={disabled}
+            icon={<FolderOpen size={16} strokeWidth={1.5} />}
+            onClick={() =>
+              onPickExtractArchive ? onPickExtractArchive() : archiveInputRef.current?.click()
+            }
+          >
+            Select archive
+          </Button>
+        ) : (
+          <>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={disabled}
+              icon={<FolderOpen size={16} strokeWidth={1.5} />}
+              onClick={() =>
+                onPickCompressFolder ? onPickCompressFolder() : compressInputRef.current?.click()
+              }
+            >
+              Select folder
+            </Button>
+            <Button
+              size="sm"
+              disabled={disabled}
+              icon={<Archive size={16} strokeWidth={1.5} />}
+              onClick={() =>
+                onPickCompressFiles ? onPickCompressFiles() : compressInputRef.current?.click()
+              }
+            >
+              Select files
+            </Button>
+          </>
+        )}
       </div>
 
       <input

@@ -58,7 +58,7 @@ export function SpaceBar({
           </span>
           <span className="fold-spacebar__key">
             <span className="fold-spacebar__swatch fold-spacebar__swatch--freed" />
-            <span>Free space regained</span>
+            <span>Space freed</span>
           </span>
         </div>
         <Mono muted>
