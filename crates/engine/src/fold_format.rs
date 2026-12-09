@@ -213,8 +213,14 @@ pub fn parse_fold_footer(storage: &dyn Storage) -> Result<FoldFooter, EngineErro
         ));
     }
 
-    let footer_off = u64::from_le_bytes(tail[0..8].try_into().unwrap());
-    let footer_len = u32::from_le_bytes(tail[8..12].try_into().unwrap()) as usize;
+    let off_bytes: [u8; 8] = tail[0..8]
+        .try_into()
+        .map_err(|_| EngineError::InvalidArchive("Corrupt .fold footer offset".into()))?;
+    let len_bytes: [u8; 4] = tail[8..12]
+        .try_into()
+        .map_err(|_| EngineError::InvalidArchive("Corrupt .fold footer length".into()))?;
+    let footer_off = u64::from_le_bytes(off_bytes);
+    let footer_len = u32::from_le_bytes(len_bytes) as usize;
     if footer_off + (footer_len as u64) + 16 > len {
         return Err(EngineError::InvalidArchive(
             "Corrupt .fold footer offsets".into(),
@@ -249,12 +255,13 @@ pub fn compress_fold(
         validate_entry_path(&s.rel_path)?;
     }
 
-    let salt = if password.is_some() {
-        Some(random_bytes::<16>()?)
+    let (salt, enc_key) = if let Some(pw) = password {
+        let s = random_bytes::<16>()?;
+        let key = derive_key(pw, &s, PBKDF2_ITERS);
+        (Some(s), Some(key))
     } else {
-        None
+        (None, None)
     };
-    let enc_key = password.map(|pw| derive_key(pw, salt.as_ref().unwrap(), PBKDF2_ITERS));
 
     if mode != OperationMode::Safe {
         journal.clear()?;

@@ -1030,7 +1030,16 @@ fn run_extract_loop(
                     .into_iter()
                     .map(|item| s.spawn(move || decode_and_verify_entry(item, max_total)))
                     .collect();
-                handles.into_iter().map(|h| h.join().unwrap()).collect()
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join().unwrap_or_else(|_| {
+                            Err(EngineError::InvalidArchive(
+                                "Decode worker thread failed".into(),
+                            ))
+                        })
+                    })
+                    .collect()
             });
             if opts.emit_stage_events {
                 for dec in results.iter().flatten() {
@@ -1051,8 +1060,7 @@ fn run_extract_loop(
                 }
             }
             results
-        } else {
-            let item = batch_raw.pop().unwrap();
+        } else if let Some(item) = batch_raw.pop() {
             let entry_meta = item.entry;
             let res = match decode_raw_only(&item, max_total) {
                 Ok(payload) => {
@@ -1077,6 +1085,8 @@ fn run_extract_loop(
                 Err(e) => Err(e),
             };
             vec![res]
+        } else {
+            Vec::new()
         };
 
         // Ordered commit strictly in descending offset order
@@ -1319,7 +1329,11 @@ pub fn rewrite_remaining_central_directory(
         return Ok(());
     }
 
-    let last = remaining.last().unwrap();
+    let Some(last) = remaining.last() else {
+        storage.truncate(0)?;
+        storage.sync()?;
+        return Ok(());
+    };
     let last_data_off = resolve_local_data_offset(storage, last.header_offset)?;
     let cd_offset = last_data_off + last.compressed_size;
 
