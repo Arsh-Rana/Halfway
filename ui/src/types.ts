@@ -162,3 +162,48 @@ export type UpdateStatus =
   | "up_to_date"
   | "installing"
   | "error";
+
+export interface ProfileSettings {
+  theme: ThemePreference;
+  default_mode: OperationMode;
+  enable_dedup: boolean;
+  use_recycle_bin: boolean;
+  auto_check_updates: boolean;
+}
+
+export interface RecentItem {
+  path: string;
+  name: string;
+  direction: string;
+  bytes_saved: number;
+  timestamp_ms: number;
+}
+
+export interface Profile {
+  id: string;
+  name: string;
+  color: string;
+  avatar: string;
+  created_at_ms: number;
+  settings: ProfileSettings;
+  recent_files: RecentItem[];
+}
+
+export interface ProfileCatalog {
+  active_profile_id: string;
+  profiles: Profile[];
+}
+
+export interface JobRecord {
+  job_id: string;
+  profile_id: string;
+  direction: string;
+  source_path: string;
+  target_path: string;
+  status: string;
+  done: number;
+  total: number;
+  bytes_freed: number;
+  error: string | null;
+  updated_at_ms: number;
+}

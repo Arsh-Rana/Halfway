@@ -1,5 +1,6 @@
 import React, { useId, useRef } from "react";
 import { Direction, OperationMode, SpaceSaverProbeResult } from "../types";
+import { STRINGS } from "../strings";
 
 export interface ModeSegmentedControlProps {
   value: OperationMode;
@@ -21,24 +22,24 @@ interface ModeOption {
 const OPTIONS: ModeOption[] = [
   {
     value: "Safe",
-    label: "Safe",
+    label: STRINGS.modes.Safe,
     tone: "safe",
-    extractDesc: "Keeps the archive untouched while extracting. Uses up to 2x peak disk space.",
-    compressDesc: "Writes the archive while keeping every original source file untouched.",
+    extractDesc: STRINGS.preflight.previewSafeOpen,
+    compressDesc: STRINGS.preflight.previewSafeCompress,
   },
   {
     value: "SpaceSaver",
-    label: "Space-saver",
+    label: STRINGS.modes.SpaceSaver,
     tone: "caution",
-    extractDesc: "Shortens the archive in place as verified files are written to keep disk usage flat.",
-    compressDesc: "Deletes each source file only after read-back verification inside the archive.",
+    extractDesc: "Frees space as each checked file is saved.",
+    compressDesc: "Removes each original file only after the compressed copy is checked.",
   },
   {
     value: "MoveOnFinish",
-    label: "Move-on-finish",
+    label: STRINGS.modes.MoveOnFinish,
     tone: "destructive",
-    extractDesc: "Deletes the archive only after every extracted file passes CRC32 and SHA-256 checks.",
-    compressDesc: "Deletes source files only after the entire finished archive is verified.",
+    extractDesc: STRINGS.preflight.previewMove,
+    compressDesc: STRINGS.preflight.previewMove,
   },
 ];
 
