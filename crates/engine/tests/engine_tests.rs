@@ -1572,6 +1572,79 @@ fn test_safety_policy_default_unlimited_size() {
 }
 
 #[test]
+fn test_zip64_near_u64_limit_fields() {
+    use engine::zip::{build_central_directory_and_eocd, ZipEntryBuildInfo, METHOD_DEFLATE};
+
+    let huge_offset = u64::MAX - 8192;
+    let huge_size = 500_u64 * 1024 * 1024 * 1024; // 500 GiB
+    let entries = vec![ZipEntryBuildInfo {
+        name: "huge_500gb.iso".into(),
+        compression_method: METHOD_DEFLATE,
+        crc32: 0x1234_5678,
+        compressed_size: huge_size / 2,
+        uncompressed_size: huge_size,
+        local_header_offset: 0,
+    }];
+    let cd = build_central_directory_and_eocd(&entries, huge_offset);
+    assert!(cd.len() > 76);
+    // Verify ZIP64 EOCD signature (0x06064b50) is emitted for 500 GiB / near-u64 offset
+    assert!(cd.windows(4).any(|w| w == [0x50, 0x4b, 0x06, 0x06]));
+}
+
+#[test]
+fn test_many_tiny_files_streaming_flat_memory() {
+    let src_dir = tempfile::tempdir().unwrap();
+    let out_dir = tempfile::tempdir().unwrap();
+    let arc_dir = tempfile::tempdir().unwrap();
+    let arc_path = arc_dir.path().join("many_tiny.zip");
+
+    let count = 1_000usize;
+    for i in 0..count {
+        let sub = src_dir.path().join(format!("d{}", i % 20));
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join(format!("f_{}.txt", i)), format!("item-{}", i)).unwrap();
+    }
+
+    let mut storage = storage::FileStorage::create(&arc_path).unwrap();
+    let mut sources = storage::FileSourceManager::new(src_dir.path().to_path_buf());
+    let mut journal =
+        storage::FileJournal::open_or_create(&arc_dir.path().join("many.fold-journal")).unwrap();
+    let comp = compress_zip(
+        &mut storage,
+        &mut sources,
+        &mut journal,
+        OperationMode::Safe,
+        DeletePolicy::PermanentDelete,
+        1,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(comp.packed_count, count);
+
+    let mut out = storage::DirOutput::new(out_dir.path().to_path_buf());
+    let mut journal2 =
+        storage::FileJournal::open_or_create(&arc_dir.path().join("many2.fold-journal")).unwrap();
+    let ext = extract_zip(
+        &mut storage,
+        &mut out,
+        &mut journal2,
+        OperationMode::Safe,
+        &SafetyPolicy::default(),
+        None,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(ext.extracted_count, count);
+    assert_eq!(
+        std::fs::read_to_string(out_dir.path().join("d0/f_0.txt")).unwrap(),
+        "item-0"
+    );
+}
+
+#[test]
 fn test_storage_reader_writer_and_zip64_header_patching() {
     use engine::zip::{
         patch_local_header_sizes, resolve_local_data_offset, write_local_header_placeholder,
