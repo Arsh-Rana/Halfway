@@ -38,6 +38,32 @@ export function detectSystemTheme(): "dark" | "light" {
   return "dark";
 }
 
+export function defaultExtractDestDir(archivePath: string): string {
+  const trimmed = archivePath.trim();
+  if (!trimmed || trimmed.startsWith("content://")) return "";
+  const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  if (lastSlash <= 0) return "";
+  const dir = trimmed.slice(0, lastSlash);
+  const sep = trimmed[lastSlash];
+  const fileName = trimmed.slice(lastSlash + 1);
+  if (!fileName) return "";
+  const dotIdx = fileName.lastIndexOf(".");
+  const stem = dotIdx > 0 ? fileName.slice(0, dotIdx) : fileName;
+  return `${dir}${sep}${stem}`;
+}
+
+export function defaultCompressArchivePath(sourcePath: string): string {
+  const trimmed = sourcePath.trim().replace(/[/\\]+$/, "");
+  if (!trimmed || trimmed.startsWith("content://")) return "";
+  const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  if (lastSlash <= 0) return "";
+  const dir = trimmed.slice(0, lastSlash);
+  const sep = trimmed[lastSlash];
+  const name = trimmed.slice(lastSlash + 1);
+  if (!name) return "";
+  return `${dir}${sep}${name}.zip`;
+}
+
 interface FoldStore {
   screen: Screen;
   screenStack: Screen[];
@@ -63,6 +89,7 @@ interface FoldStore {
   startupRecovery: StartupRecoveryInfo | null;
   progress: ProgressEvent | null;
   isRunning: boolean;
+  jobError: string | null;
   lastSummary: JobDoneSummary | null;
   statusMessage: string;
   autoCheckUpdates: boolean;
@@ -93,6 +120,7 @@ interface FoldStore {
   setStartupRecovery: (r: StartupRecoveryInfo | null) => void;
   setProgress: (p: ProgressEvent | null) => void;
   setIsRunning: (b: boolean) => void;
+  setJobError: (err: string | null) => void;
   setLastSummary: (s: JobDoneSummary | null) => void;
   setStatusMessage: (s: string) => void;
   setAutoCheckUpdates: (v: boolean) => void;
@@ -125,6 +153,7 @@ export const useFoldStore = create<FoldStore>((set, get) => ({
   startupRecovery: null,
   progress: null,
   isRunning: false,
+  jobError: null,
   lastSummary: null,
   statusMessage: "Drop an archive or folder to get started.",
   autoCheckUpdates: loadAutoCheckPref(),
@@ -196,6 +225,16 @@ export const useFoldStore = create<FoldStore>((set, get) => ({
         probe && !probe.supported && s.mode === "SpaceSaver" ? "Safe" : s.mode;
       const firstArchive = res.items.find((i) => i.accepted && i.kind === "archive");
       const firstSource = res.items.find((i) => i.accepted && i.kind !== "archive");
+      const nextArchivePath =
+        res.suggested_direction === "extract" && firstArchive
+          ? firstArchive.path
+          : res.suggested_direction === "compress" && firstSource && !s.archivePath.trim()
+            ? defaultCompressArchivePath(firstSource.path)
+            : s.archivePath;
+      const nextDestDir =
+        res.suggested_direction === "extract" && firstArchive && !s.destDir.trim()
+          ? defaultExtractDestDir(firstArchive.path)
+          : s.destDir;
       return {
         droppedItems: res.items,
         direction: res.suggested_direction,
@@ -203,14 +242,13 @@ export const useFoldStore = create<FoldStore>((set, get) => ({
         compressDryRun: res.compress_dry_run,
         spaceSaverProbe: probe,
         mode: nextMode,
-        archivePath:
-          res.suggested_direction === "extract" && firstArchive
-            ? firstArchive.path
-            : s.archivePath,
+        archivePath: nextArchivePath,
+        destDir: nextDestDir,
         sourceDir:
           res.suggested_direction === "compress" && firstSource
             ? firstSource.path
             : s.sourceDir,
+        jobError: null,
         selectedIndices: new Set(res.overview?.entries.map((e) => e.index) ?? []),
         fileStatuses: {},
       };
@@ -225,6 +263,7 @@ export const useFoldStore = create<FoldStore>((set, get) => ({
       sourceDir: "",
       destDir: "",
       progress: null,
+      jobError: null,
       fileStatuses: {},
       recoveryReport: null,
       lastSummary: null,
@@ -290,6 +329,7 @@ export const useFoldStore = create<FoldStore>((set, get) => ({
       };
     }),
   setIsRunning: (isRunning) => set({ isRunning }),
+  setJobError: (jobError) => set({ jobError }),
   setLastSummary: (lastSummary) => set({ lastSummary }),
   setStatusMessage: (statusMessage) => set({ statusMessage }),
   setAutoCheckUpdates: (autoCheckUpdates) => {

@@ -58,6 +58,11 @@ pub fn evaluate_probe_measurements(
 /// Probes `dir` by writing a 4 MiB temporary file, syncing, measuring free space,
 /// truncating to 0, syncing, and checking whether free space actually increased.
 pub fn probe_space_saver_support(dir: &Path) -> Result<SpaceSaverProbeResult, StorageError> {
+    if dir.as_os_str().is_empty() {
+        return Err(StorageError::Other(
+            "Probe directory path cannot be empty".into(),
+        ));
+    }
     fs::create_dir_all(dir)?;
     const PROBE_SIZE: usize = 4 * 1024 * 1024;
 
@@ -248,3 +253,14 @@ pub fn free_bytes_at(_dir: &Path) -> Result<u64, StorageError> {
 // Unused File import silencer if needed
 #[allow(dead_code)]
 fn _keep_file_type(_: &File) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_space_saver_support_rejects_empty_path() {
+        let err = probe_space_saver_support(Path::new("")).unwrap_err();
+        assert!(matches!(err, StorageError::Other(_)));
+    }
+}

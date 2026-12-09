@@ -188,7 +188,9 @@ export function DropZone({
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      <p className="fold-dropzone__prompt">Choose an archive to extract, or files to pack</p>
+      <p className="fold-dropzone__prompt">
+        Select an archive to extract, or a folder/files to compress
+      </p>
       <div className="row wrap">
         <Button
           size="sm"
@@ -197,7 +199,7 @@ export function DropZone({
           icon={<FolderOpen size={16} strokeWidth={1.5} />}
           onClick={() => archiveInputRef.current?.click()}
         >
-          Choose archive
+          Extract archive
         </Button>
         <Button
           size="sm"
@@ -205,7 +207,7 @@ export function DropZone({
           icon={<Archive size={16} strokeWidth={1.5} />}
           onClick={() => compressInputRef.current?.click()}
         >
-          Choose files
+          Compress folder/files
         </Button>
       </div>
 

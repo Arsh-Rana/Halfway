@@ -272,6 +272,11 @@ export default function App() {
   }
 
   async function handleInspect() {
+    if (store.direction === "compress") {
+      if (!store.sourceDir.trim()) return;
+      await handlePathsDropped([store.sourceDir.trim()]);
+      return;
+    }
     if (!store.archivePath.trim()) return;
     try {
       const overview = await invoke<ArchiveOverview>("inspect_archive", {
@@ -314,7 +319,24 @@ export default function App() {
   }
 
   async function executeJob() {
+    if (store.direction === "extract") {
+      if (!store.archivePath.trim() || !store.destDir.trim()) {
+        const msg = "Please specify both an archive path and a destination folder.";
+        store.setJobError(msg);
+        store.setStatusMessage(msg);
+        return;
+      }
+    } else {
+      if (!store.sourceDir.trim() || !store.archivePath.trim()) {
+        const msg = "Please specify both a source folder/file and an output archive path.";
+        store.setJobError(msg);
+        store.setStatusMessage(msg);
+        return;
+      }
+    }
+
     setPausedReason(null);
+    store.setJobError(null);
     store.setIsRunning(true);
     store.setProgress(null);
     store.resetFileStatuses();
@@ -391,15 +413,17 @@ export default function App() {
         });
         store.setStatusMessage(
           summary.cancelled
-            ? `Paused/cancelled. Packed ${summary.packed_count} files, freed ${formatBytes(summary.bytes_freed)}.`
-            : `Packed ${summary.packed_count} files. Freed ${formatBytes(summary.bytes_freed)}.`
+            ? `Paused/cancelled. Compressed ${summary.packed_count} files, freed ${formatBytes(summary.bytes_freed)}.`
+            : `Compressed ${summary.packed_count} files. Freed ${formatBytes(summary.bytes_freed)}.`
         );
         if (!summary.cancelled) {
           navigateTo("done");
         }
       }
     } catch (err) {
-      store.setStatusMessage(`Error: ${String(err)}`);
+      const msg = `Error: ${String(err)}`;
+      store.setJobError(msg);
+      store.setStatusMessage(msg);
     } finally {
       store.setIsRunning(false);
     }
@@ -709,6 +733,11 @@ export default function App() {
       ? Math.round((store.progress.done / store.progress.total) * 100)
       : 0;
 
+  const missingRequiredPaths =
+    store.direction === "extract"
+      ? !store.archivePath.trim() || !store.destDir.trim()
+      : !store.sourceDir.trim() || !store.archivePath.trim();
+
   const hasBottomBar = store.screen !== "home" && store.screen !== "settings";
 
   return (
@@ -875,26 +904,34 @@ export default function App() {
               <Card compact>
                 <div className="field">
                   <label className="field__label" htmlFor="home-archive-path">
-                    Archive path or URI
+                    {store.direction === "extract"
+                      ? "Archive path or URI"
+                      : "Output archive path"}
                   </label>
                   <input
                     id="home-archive-path"
                     type="text"
                     className="input mono"
-                    placeholder="/sdcard/Download/bundle.zip"
+                    placeholder={
+                      store.direction === "extract"
+                        ? "/sdcard/Download/bundle.zip"
+                        : "/sdcard/Download/archive.zip"
+                    }
                     value={store.archivePath}
                     onChange={(e) => store.setArchivePath(e.target.value)}
                   />
                 </div>
                 <div className="field">
                   <label className="field__label" htmlFor="home-target-path">
-                    {store.direction === "extract" ? "Destination folder" : "Source folder"}
+                    {store.direction === "extract" ? "Destination folder" : "Source folder or file"}
                   </label>
                   <input
                     id="home-target-path"
                     type="text"
                     className="input mono"
-                    placeholder="/sdcard/Extracted"
+                    placeholder={
+                      store.direction === "extract" ? "/sdcard/Extracted" : "/sdcard/Documents"
+                    }
                     value={store.direction === "extract" ? store.destDir : store.sourceDir}
                     onChange={(e) =>
                       store.direction === "extract"
@@ -905,7 +942,12 @@ export default function App() {
                 </div>
                 <Button
                   variant="primary"
-                  disabled={store.isRunning || !store.archivePath.trim()}
+                  disabled={
+                    store.isRunning ||
+                    !(store.direction === "extract"
+                      ? store.archivePath.trim()
+                      : store.sourceDir.trim())
+                  }
                   onClick={() => void handleInspect()}
                 >
                   Inspect
@@ -967,7 +1009,9 @@ export default function App() {
                   </Mono>
                 </div>
                 <div className="dry-run-cell">
-                  <span className="field__label">Archive / Uncompressed</span>
+                  <span className="field__label">
+                    {store.direction === "extract" ? "Archive / Uncompressed" : "Source size"}
+                  </span>
                   <Mono>
                     {dryRun
                       ? `${formatBytes(dryRun.archive_bytes)} / ${formatBytes(dryRun.total_uncompressed)}`
@@ -975,7 +1019,11 @@ export default function App() {
                   </Mono>
                 </div>
                 <div className="dry-run-cell">
-                  <span className="field__label">Needs free (Space-saver)</span>
+                  <span className="field__label">
+                    {store.direction === "extract"
+                      ? "Needs free (Space-saver)"
+                      : "Peak (Space-saver)"}
+                  </span>
                   <Mono>
                     {dryRun
                       ? `${formatBytes(dryRun.needs_extra_free_bytes)} extra (${formatBytes(dryRun.space_needed_space_saver)} min)`
@@ -983,7 +1031,11 @@ export default function App() {
                   </Mono>
                 </div>
                 <div className="dry-run-cell">
-                  <span className="field__label">Saves vs normal (2x)</span>
+                  <span className="field__label">
+                    {store.direction === "extract"
+                      ? "Saves vs normal (2x)"
+                      : "Space-saver vs normal (2x)"}
+                  </span>
                   <Mono>
                     {dryRun
                       ? `${formatBytes(dryRun.saves_bytes_vs_normal)} (${formatBytes(dryRun.peak_bytes_space_saver)} vs ${formatBytes(dryRun.peak_bytes_normal)})`
@@ -993,7 +1045,10 @@ export default function App() {
               </div>
             </Card>
 
-            <Card title="Mode & Destination" compact>
+            <Card
+              title={store.direction === "extract" ? "Mode & Destination" : "Mode & Output"}
+              compact
+            >
               <div className="field">
                 <span className="field__label">Mode</span>
                 <ModeSegmentedControl
@@ -1095,18 +1150,32 @@ export default function App() {
               />
               <SpaceBar
                 progress={store.progress}
-                totalJobBytes={store.overview?.dry_run?.archive_bytes ?? 0}
+                totalJobBytes={
+                  store.direction === "extract"
+                    ? (store.overview?.dry_run?.archive_bytes ?? 0)
+                    : (store.compressDryRun?.total_source_bytes ?? 0)
+                }
                 direction={store.direction}
               />
               <ProgressBar
                 value={pct}
-                tone={store.mode === "SpaceSaver" ? "safe" : "accent"}
-                label={
-                  store.progress
-                    ? `${store.progress.done.toLocaleString()} / ${store.progress.total.toLocaleString()} (${pct}%)`
-                    : "Idle"
+                tone={
+                  store.jobError
+                    ? "destructive"
+                    : store.mode === "SpaceSaver"
+                      ? "safe"
+                      : "accent"
                 }
-                readout={store.progress?.current_file || store.statusMessage}
+                label={
+                  store.jobError
+                    ? "Failed"
+                    : store.progress
+                      ? `${store.progress.done.toLocaleString()} / ${store.progress.total.toLocaleString()} (${pct}%)`
+                      : store.isRunning
+                        ? "Starting..."
+                        : "Idle"
+                }
+                readout={store.jobError || store.progress?.current_file || store.statusMessage}
               />
             </Card>
 
@@ -1283,7 +1352,7 @@ export default function App() {
               compact
               headerRight={
                 <Badge tone={store.updateInfo?.update_available ? "accent" : "neutral"}>
-                  {`v${store.updateInfo?.current_version ?? "0.6.1"}`}
+                  {`v${store.updateInfo?.current_version ?? "0.6.2"}`}
                 </Badge>
               }
             >
@@ -1348,7 +1417,7 @@ export default function App() {
                 variant="primary"
                 className="bottom-action-bar__primary"
                 onClick={() => void executeJob()}
-                disabled={store.isRunning}
+                disabled={store.isRunning || missingRequiredPaths}
                 icon={<Play size={16} strokeWidth={1.5} />}
               >
                 {store.direction === "extract" ? "Extract" : "Compress"}
@@ -1359,32 +1428,54 @@ export default function App() {
                 label={`Hold to ${store.direction === "extract" ? "Extract" : "Compress"} (${
                   store.mode === "SpaceSaver" ? "Space-saver" : "Move-on-finish"
                 })`}
-                disabled={store.isRunning}
+                disabled={store.isRunning || missingRequiredPaths}
                 onConfirm={() => void executeJob()}
               />
             ))}
 
-          {store.screen === "progress" && (
-            <>
-              <Button
-                className="bottom-action-bar__btn"
-                disabled={!store.isRunning}
-                icon={<Pause size={16} strokeWidth={1.5} />}
-                onClick={() => void handlePause()}
-              >
-                Pause
-              </Button>
-              <Button
-                variant="destructive"
-                className="bottom-action-bar__btn"
-                disabled={!store.isRunning}
-                icon={<X size={16} strokeWidth={1.5} />}
-                onClick={() => void handleCancel()}
-              >
-                Cancel
-              </Button>
-            </>
-          )}
+          {store.screen === "progress" &&
+            (store.jobError && !store.isRunning ? (
+              <>
+                <Button
+                  className="bottom-action-bar__btn"
+                  icon={<ArrowLeft size={16} strokeWidth={1.5} />}
+                  onClick={() => {
+                    store.setJobError(null);
+                    handleBack();
+                  }}
+                >
+                  Back to Preflight
+                </Button>
+                <Button
+                  variant="primary"
+                  className="bottom-action-bar__primary"
+                  icon={<RotateCcw size={16} strokeWidth={1.5} />}
+                  onClick={() => void executeJob()}
+                >
+                  Retry
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button
+                  className="bottom-action-bar__btn"
+                  disabled={!store.isRunning}
+                  icon={<Pause size={16} strokeWidth={1.5} />}
+                  onClick={() => void handlePause()}
+                >
+                  Pause
+                </Button>
+                <Button
+                  variant="destructive"
+                  className="bottom-action-bar__btn"
+                  disabled={!store.isRunning}
+                  icon={<X size={16} strokeWidth={1.5} />}
+                  onClick={() => void handleCancel()}
+                >
+                  Cancel
+                </Button>
+              </>
+            ))}
 
           {store.screen === "resume" && store.startupRecovery && (
             <>

@@ -18,7 +18,15 @@ impl FileStorage {
         Ok(Self { file })
     }
 
+    pub fn open_read_only(path: &Path) -> Result<Self, StorageError> {
+        let file = OpenOptions::new().read(true).open(path)?;
+        Ok(Self { file })
+    }
+
     pub fn create(path: &Path) -> Result<Self, StorageError> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -276,9 +284,19 @@ impl Output for DirOutput {
             }
         }
 
+        if self.base_dir.as_os_str().is_empty() {
+            return Err(StorageError::Other(
+                "Destination directory cannot be empty".into(),
+            ));
+        }
         let clean_path = Self::sanitize_rel_path(rel_path)?;
+        if clean_path.as_os_str().is_empty() {
+            return Err(StorageError::Other(
+                "Target relative path cannot be empty".into(),
+            ));
+        }
         let full_target = self.base_dir.join(&clean_path);
-        if let Some(parent) = full_target.parent() {
+        if let Some(parent) = full_target.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
 
@@ -335,7 +353,7 @@ impl Output for DirOutput {
         let clean_dst = Self::sanitize_rel_path(dst)?;
         let src_target = self.base_dir.join(clean_src);
         let dst_target = self.base_dir.join(clean_dst);
-        if let Some(parent) = dst_target.parent() {
+        if let Some(parent) = dst_target.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
         // Try hardlink, fallback to copy if unsupported
@@ -381,7 +399,10 @@ impl FileJournal {
     }
 
     pub fn open_or_create(path: &Path) -> Result<Self, StorageError> {
-        if let Some(parent) = path.parent() {
+        if path.as_os_str().is_empty() {
+            return Err(StorageError::Other("Journal path cannot be empty".into()));
+        }
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
         let backup_path = Self::backup_path_for(path);
@@ -525,10 +546,46 @@ impl FileSourceManager {
     pub fn new(base_dir: PathBuf) -> Self {
         Self { base_dir }
     }
+
+    fn resolve_source_path(&self, rel_path: &Path) -> PathBuf {
+        if self.base_dir.is_file() {
+            self.base_dir.clone()
+        } else {
+            self.base_dir.join(rel_path)
+        }
+    }
+
+    fn build_source_info(path: &Path, rel_path: String) -> std::io::Result<SourceFileInfo> {
+        let content = fs::read(path)?;
+        let mut crc_hasher = Hasher::new();
+        crc_hasher.update(&content);
+        let crc = crc_hasher.finalize();
+
+        let mut sha = Sha256::new();
+        sha.update(&content);
+        let hash: [u8; 32] = sha.finalize().into();
+
+        Ok(SourceFileInfo {
+            rel_path,
+            size: content.len() as u64,
+            crc32: crc,
+            sha256: hash,
+        })
+    }
 }
 
 impl SourceManager for FileSourceManager {
     fn list_sources(&self) -> Result<Vec<SourceFileInfo>, StorageError> {
+        if self.base_dir.is_file() {
+            let name = self
+                .base_dir
+                .file_name()
+                .ok_or_else(|| StorageError::Other("Source file has no filename".into()))?
+                .to_string_lossy()
+                .into_owned();
+            return Ok(vec![Self::build_source_info(&self.base_dir, name)?]);
+        }
+
         let mut results = Vec::new();
         fn recurse(dir: &Path, base: &Path, list: &mut Vec<SourceFileInfo>) -> std::io::Result<()> {
             if dir.is_dir() {
@@ -539,21 +596,8 @@ impl SourceManager for FileSourceManager {
                         recurse(&path, base, list)?;
                     } else if path.is_file() {
                         let rel = path.strip_prefix(base).unwrap().to_path_buf();
-                        let content = fs::read(&path)?;
-                        let mut crc_hasher = Hasher::new();
-                        crc_hasher.update(&content);
-                        let crc = crc_hasher.finalize();
-
-                        let mut sha = Sha256::new();
-                        sha.update(&content);
-                        let hash: [u8; 32] = sha.finalize().into();
-
-                        list.push(SourceFileInfo {
-                            rel_path: rel.to_string_lossy().replace('\\', "/"),
-                            size: content.len() as u64,
-                            crc32: crc,
-                            sha256: hash,
-                        });
+                        let rel_str = rel.to_string_lossy().replace('\\', "/");
+                        list.push(FileSourceManager::build_source_info(&path, rel_str)?);
                     }
                 }
             }
@@ -564,13 +608,13 @@ impl SourceManager for FileSourceManager {
     }
 
     fn read_source(&self, rel_path: &Path) -> Result<Vec<u8>, StorageError> {
-        let full = self.base_dir.join(rel_path);
+        let full = self.resolve_source_path(rel_path);
         let data = fs::read(full)?;
         Ok(data)
     }
 
     fn delete_source(&mut self, rel_path: &Path) -> Result<(), StorageError> {
-        let full = self.base_dir.join(rel_path);
+        let full = self.resolve_source_path(rel_path);
         if full.is_file() {
             fs::remove_file(&full)?;
             #[cfg(unix)]
@@ -585,10 +629,22 @@ impl SourceManager for FileSourceManager {
 
     fn recycle_source(&mut self, rel_path: &Path) -> Result<(), StorageError> {
         // Recycle bin implementation: move to a .fold_recycle folder
-        let full = self.base_dir.join(rel_path);
-        let recycle_dir = self.base_dir.join(".fold_recycle");
+        let full = self.resolve_source_path(rel_path);
+        let recycle_root = if self.base_dir.is_file() {
+            self.base_dir
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
+        } else {
+            self.base_dir.as_path()
+        };
+        let recycle_dir = recycle_root.join(".fold_recycle");
         fs::create_dir_all(&recycle_dir)?;
-        let target = recycle_dir.join(rel_path.file_name().unwrap());
+        let file_name = rel_path
+            .file_name()
+            .or_else(|| full.file_name())
+            .ok_or_else(|| StorageError::Other("Invalid source filename".into()))?;
+        let target = recycle_dir.join(file_name);
         if full.is_file() {
             fs::rename(full, target)?;
         }
@@ -596,6 +652,76 @@ impl SourceManager for FileSourceManager {
     }
 
     fn source_exists(&self, rel_path: &Path) -> bool {
-        self.base_dir.join(rel_path).is_file()
+        self.resolve_source_path(rel_path).is_file()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_storage_create_creates_missing_parent_dirs_and_open_read_only_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("a").join("b").join("test.zip");
+        {
+            let mut st = FileStorage::create(&nested).unwrap();
+            st.write_at(b"hello", 0).unwrap();
+            st.sync().unwrap();
+        }
+        let ro = FileStorage::open_read_only(&nested).unwrap();
+        assert_eq!(ro.len().unwrap(), 5);
+        let mut buf = [0u8; 5];
+        assert_eq!(ro.read_at(&mut buf, 0).unwrap(), 5);
+        assert_eq!(&buf, b"hello");
+    }
+
+    #[test]
+    fn file_journal_open_or_create_handles_relative_and_rejects_empty() {
+        assert!(FileJournal::open_or_create(Path::new("")).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let prev_cwd = std::env::current_dir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let res = FileJournal::open_or_create(Path::new("rel-only.fold-journal"));
+        std::env::set_current_dir(prev_cwd).unwrap();
+        assert!(res.is_ok(), "relative journal path failed: {:?}", res.err());
+    }
+
+    #[test]
+    fn dir_output_rejects_empty_base_dir() {
+        let mut out = DirOutput::new(PathBuf::new());
+        let mut h = Hasher::new();
+        h.update(b"abc");
+        let err = out
+            .write_file_atomic(Path::new("file.txt"), b"abc", h.finalize(), None)
+            .unwrap_err();
+        assert!(matches!(err, StorageError::Other(_)));
+    }
+
+    #[test]
+    fn file_source_manager_supports_single_file_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("single.txt");
+        fs::write(&file_path, b"single-payload").unwrap();
+
+        let mut mgr = FileSourceManager::new(file_path.clone());
+        let sources = mgr.list_sources().unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].rel_path, "single.txt");
+        assert_eq!(sources[0].size, 14);
+        assert!(mgr.source_exists(Path::new("single.txt")));
+        assert_eq!(
+            mgr.read_source(Path::new("single.txt")).unwrap(),
+            b"single-payload"
+        );
+
+        mgr.recycle_source(Path::new("single.txt")).unwrap();
+        assert!(!file_path.exists());
+        assert!(dir
+            .path()
+            .join(".fold_recycle")
+            .join("single.txt")
+            .is_file());
     }
 }
