@@ -369,7 +369,15 @@ pub(crate) fn cancel_job_internal() {
 #[cfg(target_os = "android")]
 pub(crate) fn read_startup_recovery_json() -> String {
     let app = current_app_handle();
-    match commands::check_startup_recovery_inner(app.as_ref()) {
+    let pid = app
+        .as_ref()
+        .and_then(|a| a.try_state::<ProfileStore>())
+        .and_then(|s| s.get_catalog().ok())
+        .map(|c| c.active_profile_id);
+    match commands::check_startup_recovery_for(
+        app.as_ref(),
+        pid.as_deref().or(Some(DEFAULT_PROFILE_ID)),
+    ) {
         Ok(Some(info)) => serde_json::to_string(&info)
             .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }).to_string()),
         Ok(None) => "null".to_string(),
@@ -409,7 +417,15 @@ pub(crate) fn run_extract_blocking_jni(
 #[cfg(target_os = "android")]
 pub(crate) fn resume_active_job_blocking() -> String {
     let app = current_app_handle();
-    let Some(ptr) = load_active_job_pointer(app.as_ref()) else {
+    let pid = app
+        .as_ref()
+        .and_then(|a| a.try_state::<ProfileStore>())
+        .and_then(|s| s.get_catalog().ok())
+        .map(|c| c.active_profile_id);
+    let Some(ptr) =
+        load_active_job_pointer_for(app.as_ref(), pid.as_deref().or(Some(DEFAULT_PROFILE_ID)))
+            .or_else(|| load_active_job_pointer_for(app.as_ref(), None))
+    else {
         #[cfg(target_os = "android")]
         android_saf::notify_finished(false);
         return serde_json::json!({ "error": "No interrupted job to resume" }).to_string();
