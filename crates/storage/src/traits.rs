@@ -27,6 +27,19 @@ pub trait Output: Send {
         expected_sha256: Option<&[u8; 32]>,
     ) -> Result<(), StorageError>;
 
+    fn write_file_stream(
+        &mut self,
+        rel_path: &Path,
+        reader: &mut dyn std::io::Read,
+        expected_crc: u32,
+        expected_sha256: Option<&[u8; 32]>,
+    ) -> Result<u64, StorageError> {
+        let mut data = Vec::new();
+        reader.read_to_end(&mut data)?;
+        self.write_file_atomic(rel_path, &data, expected_crc, expected_sha256)?;
+        Ok(data.len() as u64)
+    }
+
     fn file_exists(&self, rel_path: &Path) -> bool;
     fn delete_file(&mut self, rel_path: &Path) -> Result<(), StorageError>;
     fn hard_link(&mut self, src: &Path, dst: &Path) -> Result<(), StorageError>;
@@ -46,6 +59,14 @@ pub trait Journal: Send {
 pub trait SourceManager: Send {
     fn list_sources(&self) -> Result<Vec<SourceFileInfo>, StorageError>;
     fn read_source(&self, rel_path: &Path) -> Result<Vec<u8>, StorageError>;
+
+    fn open_source_reader(
+        &self,
+        rel_path: &Path,
+    ) -> Result<Box<dyn std::io::Read + Send>, StorageError> {
+        self.read_source(rel_path)
+            .map(|v| Box::new(std::io::Cursor::new(v)) as Box<dyn std::io::Read + Send>)
+    }
     fn delete_source(&mut self, rel_path: &Path) -> Result<(), StorageError>;
     fn recycle_source(&mut self, rel_path: &Path) -> Result<(), StorageError>;
     fn source_exists(&self, rel_path: &Path) -> bool;

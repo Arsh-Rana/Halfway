@@ -1,4 +1,7 @@
+use crc32fast::Hasher;
+use flate2::read::DeflateDecoder;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use storage::{Journal, JournalEntryMeta, JournalRecord, Output, Storage};
@@ -14,7 +17,8 @@ use crate::safety::{
 };
 use crate::zip::{
     build_central_directory_and_eocd, decode_entry_payload, parse_central_directory,
-    resolve_local_data_offset, ZipEntryBuildInfo,
+    resolve_local_data_offset, StorageReader, ZipEntryBuildInfo, METHOD_DEFLATE, METHOD_STORED,
+    STREAM_CHUNK_SIZE, STREAM_THRESHOLD_BYTES,
 };
 
 pub fn inspect_recovery_state(journal: &dyn Journal) -> Result<RecoveryState, EngineError> {
@@ -294,26 +298,88 @@ pub fn verify_only_extract(
             e.uncompressed_size,
         )?;
         let data_off = resolve_local_data_offset(storage, e.header_offset)?;
-        let mut raw = vec![0u8; e.compressed_size as usize];
-        let n = storage.read_at(&mut raw, data_off)?;
-        if n < raw.len() {
-            return Err(EngineError::InvalidArchive(format!(
-                "Truncated payload for {}",
-                e.name
-            )));
-        }
-        let decoded = decode_entry_payload(
-            &raw,
-            e.compression_method,
-            e.uncompressed_size,
-            policy.max_total_size,
-        )?;
-        let actual_crc = compute_crc32(&decoded);
-        if actual_crc != e.crc32 {
-            return Err(EngineError::Storage(storage::StorageError::CrcMismatch {
-                expected_crc: e.crc32,
-                actual_crc,
-            }));
+        if e.uncompressed_size > STREAM_THRESHOLD_BYTES
+            || e.compressed_size > STREAM_THRESHOLD_BYTES
+        {
+            let sr = StorageReader::new(storage, data_off, e.compressed_size);
+            let mut hasher = Hasher::new();
+            let mut total_read = 0u64;
+            let mut buf = vec![0u8; STREAM_CHUNK_SIZE];
+            match e.compression_method {
+                METHOD_STORED => {
+                    let mut r = sr;
+                    loop {
+                        let n = r.read(&mut buf)?;
+                        if n == 0 {
+                            break;
+                        }
+                        total_read += n as u64;
+                        if total_read > policy.max_total_size {
+                            return Err(EngineError::ZipBomb(
+                                "Decompressed stream exceeded limit".into(),
+                            ));
+                        }
+                        hasher.update(&buf[..n]);
+                    }
+                }
+                METHOD_DEFLATE => {
+                    let mut dec = DeflateDecoder::new(sr);
+                    loop {
+                        let n = dec.read(&mut buf).map_err(|err| {
+                            EngineError::InvalidArchive(format!(
+                                "Deflate decompression failed: {}",
+                                err
+                            ))
+                        })?;
+                        if n == 0 {
+                            break;
+                        }
+                        total_read += n as u64;
+                        if total_read > policy.max_total_size {
+                            return Err(EngineError::ZipBomb(
+                                "Decompressed stream exceeded limit".into(),
+                            ));
+                        }
+                        hasher.update(&buf[..n]);
+                    }
+                }
+                other => return Err(EngineError::UnsupportedMethod(other)),
+            }
+            if total_read != e.uncompressed_size {
+                return Err(EngineError::InvalidArchive(format!(
+                    "Streamed entry {} size mismatch: expected {}, got {}",
+                    e.name, e.uncompressed_size, total_read
+                )));
+            }
+            let actual_crc = hasher.finalize();
+            if actual_crc != e.crc32 {
+                return Err(EngineError::Storage(storage::StorageError::CrcMismatch {
+                    expected_crc: e.crc32,
+                    actual_crc,
+                }));
+            }
+        } else {
+            let mut raw = vec![0u8; e.compressed_size as usize];
+            let n = storage.read_at(&mut raw, data_off)?;
+            if n < raw.len() {
+                return Err(EngineError::InvalidArchive(format!(
+                    "Truncated payload for {}",
+                    e.name
+                )));
+            }
+            let decoded = decode_entry_payload(
+                &raw,
+                e.compression_method,
+                e.uncompressed_size,
+                policy.max_total_size,
+            )?;
+            let actual_crc = compute_crc32(&decoded);
+            if actual_crc != e.crc32 {
+                return Err(EngineError::Storage(storage::StorageError::CrcMismatch {
+                    expected_crc: e.crc32,
+                    actual_crc,
+                }));
+            }
         }
     }
 
@@ -698,11 +764,12 @@ fn run_extract_loop(
         let mut batch_raw: Vec<ReadEntryRaw> = Vec::with_capacity(batch_limit);
         let mut batch_can_truncate: Vec<bool> = Vec::with_capacity(batch_limit);
 
+        let mut streamed_large_entry = false;
         while cursor < sorted.len() && batch_raw.len() < batch_limit {
             let entry = &sorted[cursor];
-            cursor += 1;
 
             if done_set.contains(&entry.index) {
+                cursor += 1;
                 if entry.header_offset < contiguous_tail_offset {
                     contiguous_tail_offset = entry.header_offset;
                 }
@@ -710,6 +777,7 @@ fn run_extract_loop(
             }
 
             if !target_indices.contains(&entry.index) {
+                cursor += 1;
                 can_truncate_tail = false;
                 continue;
             }
@@ -742,6 +810,166 @@ fn run_extract_loop(
             }
 
             let (clean_path, is_dir) = validate_entry_path_or_dir(&entry.name)?;
+            let is_large = !is_dir
+                && !is_directory_entry(&entry.name)
+                && (entry.uncompressed_size > STREAM_THRESHOLD_BYTES
+                    || entry.compressed_size > STREAM_THRESHOLD_BYTES);
+
+            if is_large {
+                if !batch_raw.is_empty() {
+                    // Flush prior parallel batch before streaming this large entry
+                    break;
+                }
+                cursor += 1;
+                streamed_large_entry = true;
+
+                // Flush any pending lag_queue / ready_to_commit before truncating past this entry
+                if opts.mode == OperationMode::SpaceSaver {
+                    while let Some(item) = lag_queue.pop_front() {
+                        ready_to_commit.push(item);
+                    }
+                    flush_graduated_commits(
+                        std::mem::take(&mut ready_to_commit),
+                        storage,
+                        journal,
+                        &mut contiguous_tail_offset,
+                    )?;
+                    unflushed_bytes = 0;
+                }
+
+                let cur_len_pre = storage.len().unwrap_or(0);
+                if opts.emit_stage_events {
+                    emit_extract_event(
+                        progress_cb,
+                        extracted_count,
+                        total_targets,
+                        original_len,
+                        cur_len_pre,
+                        bytes_extracted,
+                        &mut peak_extra_bytes,
+                        Some(entry.index),
+                        entry.name.clone(),
+                        Some(FileStatus::Decoding),
+                        None,
+                        journal.last_synced_record(),
+                    );
+                }
+
+                let data_off = resolve_local_data_offset(storage, entry.header_offset)?;
+                let write_res: Result<u64, EngineError> = match entry.compression_method {
+                    METHOD_STORED => {
+                        let sr = StorageReader::new(storage, data_off, entry.compressed_size);
+                        let mut limited = sr.take(entry.uncompressed_size.saturating_add(1));
+                        output
+                            .write_file_stream(
+                                &clean_path,
+                                &mut limited,
+                                entry.crc32,
+                                entry.sha256.as_ref(),
+                            )
+                            .map_err(EngineError::Storage)
+                    }
+                    METHOD_DEFLATE => {
+                        let sr = StorageReader::new(storage, data_off, entry.compressed_size);
+                        let mut limited =
+                            DeflateDecoder::new(sr).take(entry.uncompressed_size.saturating_add(1));
+                        output
+                            .write_file_stream(
+                                &clean_path,
+                                &mut limited,
+                                entry.crc32,
+                                entry.sha256.as_ref(),
+                            )
+                            .map_err(EngineError::Storage)
+                    }
+                    other => Err(EngineError::UnsupportedMethod(other)),
+                };
+
+                let written_bytes = match write_res {
+                    Ok(written) if written == entry.uncompressed_size => written,
+                    Ok(written) => {
+                        let _ = output.delete_file(&clean_path);
+                        let err = EngineError::InvalidArchive(format!(
+                            "Streamed entry {} size mismatch: expected {}, got {}",
+                            entry.name, entry.uncompressed_size, written
+                        ));
+                        let cur_len_err = storage.len().unwrap_or(0);
+                        emit_extract_event(
+                            progress_cb,
+                            extracted_count,
+                            total_targets,
+                            original_len,
+                            cur_len_err,
+                            bytes_extracted,
+                            &mut peak_extra_bytes,
+                            Some(entry.index),
+                            entry.name.clone(),
+                            Some(FileStatus::Failed),
+                            Some(format_failure_reason(&err)),
+                            journal.last_synced_record(),
+                        );
+                        return Err(err);
+                    }
+                    Err(err) => {
+                        let cur_len_err = storage.len().unwrap_or(0);
+                        emit_extract_event(
+                            progress_cb,
+                            extracted_count,
+                            total_targets,
+                            original_len,
+                            cur_len_err,
+                            bytes_extracted,
+                            &mut peak_extra_bytes,
+                            Some(entry.index),
+                            entry.name.clone(),
+                            Some(FileStatus::Failed),
+                            Some(format_failure_reason(&err)),
+                            journal.last_synced_record(),
+                        );
+                        return Err(err);
+                    }
+                };
+
+                bytes_extracted = bytes_extracted.saturating_add(written_bytes);
+                extracted_count += 1;
+                done_set.insert(entry.index);
+
+                if opts.mode == OperationMode::SpaceSaver {
+                    flush_graduated_commits(
+                        vec![PendingCommit {
+                            entry_index: entry.index,
+                            name: entry.name.clone(),
+                            clean_path,
+                            is_dir: false,
+                            header_offset: entry.header_offset,
+                            uncompressed_size: entry.uncompressed_size,
+                            can_truncate_tail,
+                        }],
+                        storage,
+                        journal,
+                        &mut contiguous_tail_offset,
+                    )?;
+                }
+
+                let cur_len = storage.len().unwrap_or(0);
+                emit_extract_event(
+                    progress_cb,
+                    extracted_count,
+                    total_targets,
+                    original_len,
+                    cur_len,
+                    bytes_extracted,
+                    &mut peak_extra_bytes,
+                    Some(entry.index),
+                    entry.name.clone(),
+                    Some(FileStatus::Done),
+                    None,
+                    journal.last_synced_record(),
+                );
+                break;
+            }
+
+            cursor += 1;
             let raw = if !is_dir && !is_directory_entry(&entry.name) {
                 let data_off = resolve_local_data_offset(storage, entry.header_offset)?;
                 let mut buf = vec![0u8; entry.compressed_size as usize];
@@ -769,7 +997,7 @@ fn run_extract_loop(
             batch_can_truncate.push(can_truncate_tail);
         }
 
-        if batch_raw.is_empty() {
+        if streamed_large_entry || batch_raw.is_empty() {
             continue;
         }
 

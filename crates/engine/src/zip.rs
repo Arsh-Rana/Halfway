@@ -14,6 +14,100 @@ const ZIP64_LOCATOR_SIG: u32 = 0x0706_4b50;
 
 pub const METHOD_STORED: u16 = 0;
 pub const METHOD_DEFLATE: u16 = 8;
+pub const STREAM_THRESHOLD_BYTES: u64 = 16 * 1024 * 1024;
+pub const STREAM_CHUNK_SIZE: usize = 1024 * 1024;
+
+/// Streaming `std::io::Read` adapter over a bounded byte range in `Storage`,
+/// reading in up to 1 MiB chunks.
+pub struct StorageReader<'a> {
+    storage: &'a dyn Storage,
+    offset: u64,
+    remaining: u64,
+}
+
+impl<'a> StorageReader<'a> {
+    pub fn new(storage: &'a dyn Storage, offset: u64, len: u64) -> Self {
+        Self {
+            storage,
+            offset,
+            remaining: len,
+        }
+    }
+
+    pub fn remaining(&self) -> u64 {
+        self.remaining
+    }
+}
+
+impl Read for StorageReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.remaining == 0 || buf.is_empty() {
+            return Ok(0);
+        }
+        let to_read = buf
+            .len()
+            .min(STREAM_CHUNK_SIZE)
+            .min(self.remaining as usize);
+        let n = self
+            .storage
+            .read_at(&mut buf[..to_read], self.offset)
+            .map_err(std::io::Error::other)?;
+        self.offset += n as u64;
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+}
+
+/// Streaming `std::io::Write` adapter over `Storage` starting at `offset`,
+/// tracking total `bytes_written`.
+pub struct StorageWriter<'a> {
+    storage: &'a mut dyn Storage,
+    offset: u64,
+    bytes_written: u64,
+}
+
+impl<'a> StorageWriter<'a> {
+    pub fn new(storage: &'a mut dyn Storage, offset: u64) -> Self {
+        Self {
+            storage,
+            offset,
+            bytes_written: 0,
+        }
+    }
+
+    pub fn bytes_written(&self) -> u64 {
+        self.bytes_written
+    }
+
+    pub fn current_offset(&self) -> u64 {
+        self.offset
+    }
+}
+
+impl Write for StorageWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let n = self
+            .storage
+            .write_at(buf, self.offset)
+            .map_err(std::io::Error::other)?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "Storage::write_at wrote 0 bytes",
+            ));
+        }
+        self.offset += n as u64;
+        self.bytes_written += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ZipEntryBuildInfo {
@@ -337,6 +431,94 @@ pub fn build_local_header_and_payload(
 
     buf.extend_from_slice(compressed_data);
     buf
+}
+
+/// Writes a Local File Header placeholder at `header_offset` and returns the
+/// payload data offset immediately following the header.
+/// Always reserves a 20-byte ZIP64 extra field when `uncompressed_size >= 0xFFFF_FFFF`
+/// so patching `compressed_size` later never shifts offsets.
+pub fn write_local_header_placeholder(
+    storage: &mut dyn Storage,
+    header_offset: u64,
+    name: &str,
+    method: u16,
+    crc32: u32,
+    uncompressed_size: u64,
+) -> Result<u64, EngineError> {
+    let name_bytes = name.as_bytes();
+    let use_zip64 = uncompressed_size >= 0xFFFF_FFFF;
+    let comp32 = if use_zip64 { 0xFFFF_FFFFu32 } else { 0u32 };
+    let uncomp32 = if use_zip64 {
+        0xFFFF_FFFFu32
+    } else {
+        uncompressed_size as u32
+    };
+
+    let extra_len: u16 = if use_zip64 { 20 } else { 0 };
+    let mut buf = Vec::with_capacity(30 + name_bytes.len() + extra_len as usize);
+
+    buf.extend_from_slice(&LOCAL_FILE_HEADER_SIG.to_le_bytes());
+    buf.extend_from_slice(&(if use_zip64 { 45u16 } else { 20u16 }).to_le_bytes());
+    buf.extend_from_slice(&(1u16 << 11).to_le_bytes()); // UTF-8 flag
+    buf.extend_from_slice(&method.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes()); // mod time
+    buf.extend_from_slice(&0x5421u16.to_le_bytes()); // mod date
+    buf.extend_from_slice(&crc32.to_le_bytes());
+    buf.extend_from_slice(&comp32.to_le_bytes());
+    buf.extend_from_slice(&uncomp32.to_le_bytes());
+    buf.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+    buf.extend_from_slice(&extra_len.to_le_bytes());
+    buf.extend_from_slice(name_bytes);
+
+    if use_zip64 {
+        buf.extend_from_slice(&0x0001u16.to_le_bytes());
+        buf.extend_from_slice(&16u16.to_le_bytes());
+        buf.extend_from_slice(&uncompressed_size.to_le_bytes());
+        buf.extend_from_slice(&0u64.to_le_bytes()); // placeholder compressed_size
+    }
+
+    let n = storage.write_at(&buf, header_offset)?;
+    if n < buf.len() {
+        return Err(EngineError::InvalidArchive(
+            "Short write while writing local file header placeholder".into(),
+        ));
+    }
+    Ok(header_offset + buf.len() as u64)
+}
+
+/// Patches `compressed_size` in a Local File Header previously written by
+/// `write_local_header_placeholder`.
+pub fn patch_local_header_sizes(
+    storage: &mut dyn Storage,
+    header_offset: u64,
+    name_len: usize,
+    compressed_size: u64,
+    uncompressed_size: u64,
+) -> Result<(), EngineError> {
+    if uncompressed_size >= 0xFFFF_FFFF {
+        let z64_comp_offset = header_offset + 30 + name_len as u64 + 12;
+        let bytes = compressed_size.to_le_bytes();
+        let n = storage.write_at(&bytes, z64_comp_offset)?;
+        if n < bytes.len() {
+            return Err(EngineError::InvalidArchive(
+                "Short write while patching ZIP64 compressed size".into(),
+            ));
+        }
+    } else {
+        if compressed_size >= 0xFFFF_FFFF {
+            return Err(EngineError::InvalidArchive(
+                "Compressed size exceeds 4 GiB without ZIP64 extra field".into(),
+            ));
+        }
+        let bytes = (compressed_size as u32).to_le_bytes();
+        let n = storage.write_at(&bytes, header_offset + 18)?;
+        if n < bytes.len() {
+            return Err(EngineError::InvalidArchive(
+                "Short write while patching compressed size".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Builds the Central Directory + EOCD (and ZIP64 EOCD if needed) for a list of entries.

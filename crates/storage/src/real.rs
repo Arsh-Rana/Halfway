@@ -251,6 +251,43 @@ impl DirOutput {
         }
         Ok(clean)
     }
+
+    fn resolve_target_and_part(&self, rel_path: &Path) -> Result<(PathBuf, PathBuf), StorageError> {
+        if self.base_dir.as_os_str().is_empty() {
+            return Err(StorageError::Other(
+                "Destination directory cannot be empty".into(),
+            ));
+        }
+        let clean_path = Self::sanitize_rel_path(rel_path)?;
+        if clean_path.as_os_str().is_empty() {
+            return Err(StorageError::Other(
+                "Target relative path cannot be empty".into(),
+            ));
+        }
+        let full_target = self.base_dir.join(&clean_path);
+        if let Some(parent) = full_target.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+        let part_target = self
+            .base_dir
+            .join(format!("{}.part", clean_path.to_string_lossy()));
+        Ok((full_target, part_target))
+    }
+
+    fn finalize_output_file(&self, full_target: &Path) {
+        // Propagate Mark-of-the-Web (Zone.Identifier ADS) on Windows if archive carried it
+        if let Some(ref zone_data) = self.motw_zone_data {
+            let _ = write_motw_stream(full_target, zone_data);
+        }
+
+        // Fsync parent dir if on Unix
+        #[cfg(unix)]
+        if let Some(parent) = full_target.parent() {
+            if let Ok(dir_file) = File::open(parent) {
+                let _ = dir_file.sync_all();
+            }
+        }
+    }
 }
 
 impl Output for DirOutput {
@@ -284,25 +321,7 @@ impl Output for DirOutput {
             }
         }
 
-        if self.base_dir.as_os_str().is_empty() {
-            return Err(StorageError::Other(
-                "Destination directory cannot be empty".into(),
-            ));
-        }
-        let clean_path = Self::sanitize_rel_path(rel_path)?;
-        if clean_path.as_os_str().is_empty() {
-            return Err(StorageError::Other(
-                "Target relative path cannot be empty".into(),
-            ));
-        }
-        let full_target = self.base_dir.join(&clean_path);
-        if let Some(parent) = full_target.parent().filter(|p| !p.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)?;
-        }
-
-        let part_target = self
-            .base_dir
-            .join(format!("{}.part", clean_path.to_string_lossy()));
+        let (full_target, part_target) = self.resolve_target_and_part(rel_path)?;
 
         // Step 3: write to .part file
         {
@@ -315,20 +334,77 @@ impl Output for DirOutput {
         // Step 5: atomic rename
         fs::rename(&part_target, &full_target)?;
 
-        // Propagate Mark-of-the-Web (Zone.Identifier ADS) on Windows if archive carried it
-        if let Some(ref zone_data) = self.motw_zone_data {
-            let _ = write_motw_stream(&full_target, zone_data);
-        }
-
-        // Fsync parent dir if on Unix
-        #[cfg(unix)]
-        if let Some(parent) = full_target.parent() {
-            if let Ok(dir_file) = File::open(parent) {
-                let _ = dir_file.sync_all();
-            }
-        }
+        self.finalize_output_file(&full_target);
 
         Ok(())
+    }
+
+    fn write_file_stream(
+        &mut self,
+        rel_path: &Path,
+        reader: &mut dyn Read,
+        expected_crc: u32,
+        expected_sha256: Option<&[u8; 32]>,
+    ) -> Result<u64, StorageError> {
+        const CHUNK_SIZE: usize = 1024 * 1024;
+        let (full_target, part_target) = self.resolve_target_and_part(rel_path)?;
+
+        let mut buf = vec![0u8; CHUNK_SIZE];
+        let mut crc_hasher = Hasher::new();
+        let mut sha_hasher = expected_sha256.map(|_| Sha256::new());
+        let mut total_bytes: u64 = 0;
+
+        let stream_res: Result<(), StorageError> = (|| {
+            let mut f = File::create(&part_target)?;
+            loop {
+                let n = match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(StorageError::Io(e)),
+                };
+                let chunk = &buf[..n];
+                f.write_all(chunk)?;
+                crc_hasher.update(chunk);
+                if let Some(ref mut sha) = sha_hasher {
+                    sha.update(chunk);
+                }
+                total_bytes += n as u64;
+            }
+
+            let actual_crc = crc_hasher.finalize();
+            if actual_crc != expected_crc {
+                return Err(StorageError::CrcMismatch {
+                    expected_crc,
+                    actual_crc,
+                });
+            }
+
+            if let (Some(expected_hash), Some(sha)) = (expected_sha256, sha_hasher) {
+                let actual_hash: [u8; 32] = sha.finalize().into();
+                if &actual_hash != expected_hash {
+                    return Err(StorageError::Sha256Mismatch {
+                        path: rel_path.to_path_buf(),
+                    });
+                }
+            }
+
+            f.sync_all()?;
+            Ok(())
+        })();
+
+        if let Err(e) = stream_res {
+            let _ = fs::remove_file(&part_target);
+            return Err(e);
+        }
+
+        if let Err(e) = fs::rename(&part_target, &full_target) {
+            let _ = fs::remove_file(&part_target);
+            return Err(StorageError::Io(e));
+        }
+
+        self.finalize_output_file(&full_target);
+        Ok(total_bytes)
     }
 
     fn file_exists(&self, rel_path: &Path) -> bool {
@@ -556,18 +632,33 @@ impl FileSourceManager {
     }
 
     fn build_source_info(path: &Path, rel_path: String) -> std::io::Result<SourceFileInfo> {
-        let content = fs::read(path)?;
+        const CHUNK_SIZE: usize = 1024 * 1024;
+        let file = File::open(path)?;
+        let mut reader = BufReader::with_capacity(CHUNK_SIZE, file);
+        let mut buf = vec![0u8; CHUNK_SIZE];
         let mut crc_hasher = Hasher::new();
-        crc_hasher.update(&content);
-        let crc = crc_hasher.finalize();
-
         let mut sha = Sha256::new();
-        sha.update(&content);
+        let mut size: u64 = 0;
+
+        loop {
+            let n = match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            let chunk = &buf[..n];
+            crc_hasher.update(chunk);
+            sha.update(chunk);
+            size += n as u64;
+        }
+
+        let crc = crc_hasher.finalize();
         let hash: [u8; 32] = sha.finalize().into();
 
         Ok(SourceFileInfo {
             rel_path,
-            size: content.len() as u64,
+            size,
             crc32: crc,
             sha256: hash,
         })
@@ -611,6 +702,12 @@ impl SourceManager for FileSourceManager {
         let full = self.resolve_source_path(rel_path);
         let data = fs::read(full)?;
         Ok(data)
+    }
+
+    fn open_source_reader(&self, rel_path: &Path) -> Result<Box<dyn Read + Send>, StorageError> {
+        let path = self.resolve_source_path(rel_path);
+        let file = File::open(&path)?;
+        Ok(Box::new(BufReader::with_capacity(1024 * 1024, file)))
     }
 
     fn delete_source(&mut self, rel_path: &Path) -> Result<(), StorageError> {
@@ -723,5 +820,68 @@ mod tests {
             .join(".fold_recycle")
             .join("single.txt")
             .is_file());
+    }
+
+    #[test]
+    fn dir_output_write_file_stream_and_open_source_reader_roundtrip() {
+        let src_dir = tempfile::tempdir().unwrap();
+        let out_dir = tempfile::tempdir().unwrap();
+
+        // > 2 MiB payload to exercise multiple 1 MiB streaming chunks
+        let payload: Vec<u8> = (0..(2 * 1024 * 1024 + 137))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let src_path = src_dir.path().join("nested").join("big.bin");
+        fs::create_dir_all(src_path.parent().unwrap()).unwrap();
+        fs::write(&src_path, &payload).unwrap();
+
+        let mut crc = Hasher::new();
+        crc.update(&payload);
+        let expected_crc = crc.finalize();
+
+        let mut sha = Sha256::new();
+        sha.update(&payload);
+        let expected_sha: [u8; 32] = sha.finalize().into();
+
+        let mgr = FileSourceManager::new(src_dir.path().to_path_buf());
+        let mut reader = mgr.open_source_reader(Path::new("nested/big.bin")).unwrap();
+
+        let mut out = DirOutput::new(out_dir.path().to_path_buf());
+        let written = out
+            .write_file_stream(
+                Path::new("nested/big.bin"),
+                &mut reader,
+                expected_crc,
+                Some(&expected_sha),
+            )
+            .unwrap();
+
+        assert_eq!(written, payload.len() as u64);
+        assert!(out.file_exists(Path::new("nested/big.bin")));
+        assert!(!out_dir.path().join("nested/big.bin.part").exists());
+        assert_eq!(out.read_file(Path::new("nested/big.bin")).unwrap(), payload);
+    }
+
+    #[test]
+    fn dir_output_write_file_stream_rejects_crc_mismatch_and_deletes_part() {
+        let out_dir = tempfile::tempdir().unwrap();
+        let mut out = DirOutput::new(out_dir.path().to_path_buf());
+
+        let payload = b"corrupted-stream-payload";
+        let mut cursor = std::io::Cursor::new(payload.as_slice());
+        let bad_crc = 0xDEADBEEF;
+
+        let err = out
+            .write_file_stream(Path::new("bad/file.bin"), &mut cursor, bad_crc, None)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            StorageError::CrcMismatch {
+                expected_crc: 0xDEADBEEF,
+                ..
+            }
+        ));
+        assert!(!out.file_exists(Path::new("bad/file.bin")));
+        assert!(!out_dir.path().join("bad/file.bin.part").exists());
     }
 }

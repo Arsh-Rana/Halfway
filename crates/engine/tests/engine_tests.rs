@@ -1563,3 +1563,252 @@ fn test_finalize_partial_compress_keeps_packed_and_validates_zip() {
     assert_eq!(check_out.read_file(Path::new("a_tiny.txt")).unwrap(), f1);
     assert_eq!(check_out.read_file(Path::new("b_big.bin")).unwrap(), f2);
 }
+
+#[test]
+fn test_safety_policy_default_unlimited_size() {
+    let policy = SafetyPolicy::default();
+    assert_eq!(policy.max_total_size, u64::MAX);
+    assert_eq!(policy.max_file_count, usize::MAX);
+}
+
+#[test]
+fn test_storage_reader_writer_and_zip64_header_patching() {
+    use engine::zip::{
+        patch_local_header_sizes, resolve_local_data_offset, write_local_header_placeholder,
+        StorageReader, StorageWriter, METHOD_DEFLATE, STREAM_CHUNK_SIZE,
+    };
+    use std::io::{Read, Write};
+
+    let mut world = FakeWorld::new(Vec::new(), None);
+
+    // 1. Standard (< 4 GiB) placeholder + patch
+    let hdr_off = 0u64;
+    let data_off = write_local_header_placeholder(
+        &mut world.storage,
+        hdr_off,
+        "regular.bin",
+        METHOD_DEFLATE,
+        0x1234_5678,
+        4096,
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_local_data_offset(&world.storage, hdr_off).unwrap(),
+        data_off
+    );
+
+    let payload = vec![0xABu8; STREAM_CHUNK_SIZE + 123];
+    let written = {
+        let mut writer = StorageWriter::new(&mut world.storage, data_off);
+        writer.write_all(&payload).unwrap();
+        writer.flush().unwrap();
+        assert_eq!(writer.current_offset(), data_off + payload.len() as u64);
+        writer.bytes_written()
+    };
+    assert_eq!(written, payload.len() as u64);
+
+    patch_local_header_sizes(
+        &mut world.storage,
+        hdr_off,
+        "regular.bin".len(),
+        written,
+        4096,
+    )
+    .unwrap();
+    // Offset must not shift after patching
+    assert_eq!(
+        resolve_local_data_offset(&world.storage, hdr_off).unwrap(),
+        data_off
+    );
+
+    // Read back via StorageReader (verify 1 MiB chunking)
+    {
+        let mut reader = StorageReader::new(&world.storage, data_off, written);
+        let mut first_buf = vec![0u8; STREAM_CHUNK_SIZE + 512];
+        let n1 = reader.read(&mut first_buf).unwrap();
+        assert_eq!(n1, STREAM_CHUNK_SIZE);
+        assert_eq!(reader.remaining(), 123);
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest.len(), 123);
+        let mut combined = first_buf[..n1].to_vec();
+        combined.extend_from_slice(&rest);
+        assert_eq!(combined, payload);
+    }
+
+    // 2. ZIP64 (>= 0xFFFF_FFFF) placeholder + patch reserves 20-byte extra field
+    let z64_off = data_off + written;
+    let z64_uncomp = 50u64 * 1024 * 1024 * 1024; // 50 GiB
+    let z64_comp = 5u64 * 1024 * 1024 * 1024; // 5 GiB
+    let z64_data_off = write_local_header_placeholder(
+        &mut world.storage,
+        z64_off,
+        "huge_50gb.bin",
+        METHOD_DEFLATE,
+        0xDEAD_BEEF,
+        z64_uncomp,
+    )
+    .unwrap();
+    assert_eq!(
+        z64_data_off,
+        z64_off + 30 + "huge_50gb.bin".len() as u64 + 20
+    );
+    patch_local_header_sizes(
+        &mut world.storage,
+        z64_off,
+        "huge_50gb.bin".len(),
+        z64_comp,
+        z64_uncomp,
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_local_data_offset(&world.storage, z64_off).unwrap(),
+        z64_data_off
+    );
+
+    // Verify 64-bit compressed_size in ZIP64 extra field
+    let mut comp_bytes = [0u8; 8];
+    world
+        .storage
+        .read_at(
+            &mut comp_bytes,
+            z64_off + 30 + "huge_50gb.bin".len() as u64 + 12,
+        )
+        .unwrap();
+    assert_eq!(u64::from_le_bytes(comp_bytes), z64_comp);
+}
+
+#[test]
+fn test_streaming_compress_and_extract_over_16mib() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src_dir = tmp.path().join("src");
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    // Create a 17 MiB file (> 16 MiB streaming threshold) and a small file
+    let large_len = 17 * 1024 * 1024 + 321;
+    let mut large_data = vec![0u8; large_len];
+    for (i, b) in large_data.iter_mut().enumerate() {
+        *b = ((i * 31 + (i >> 8)) & 0xFF) as u8;
+    }
+    let small_data = b"small companion file".to_vec();
+
+    std::fs::write(src_dir.join("large_stream.bin"), &large_data).unwrap();
+    std::fs::write(src_dir.join("small.txt"), &small_data).unwrap();
+
+    let expected_large_crc = compute_crc32(&large_data);
+    let expected_large_sha = compute_sha256(&large_data);
+
+    // 1. Deflate compress in SpaceSaver mode
+    let archive_path = tmp.path().join("stream_deflate.zip");
+    let journal_path = tmp.path().join("stream_deflate.journal");
+    {
+        let mut storage = FileStorage::create(&archive_path).unwrap();
+        let mut sources = FileSourceManager::new(src_dir.clone());
+        let mut journal = FileJournal::open_or_create(&journal_path).unwrap();
+        let sum = compress_zip(
+            &mut storage,
+            &mut sources,
+            &mut journal,
+            OperationMode::SpaceSaver,
+            DeletePolicy::PermanentDelete,
+            1,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(sum.packed_count, 2);
+        assert!(!src_dir.join("large_stream.bin").exists());
+        assert!(!src_dir.join("small.txt").exists());
+    }
+
+    // 2. Verify-only extract exercises streaming verification
+    {
+        let storage = FileStorage::open_read_only(&archive_path).unwrap();
+        let count = verify_only_extract(&storage, &SafetyPolicy::default()).unwrap();
+        assert_eq!(count, 2);
+    }
+
+    // 3. Streaming extract in SpaceSaver mode with parallel_decode_batch > 1
+    {
+        let mut storage = FileStorage::open(&archive_path).unwrap();
+        let mut output = DirOutput::new(out_dir.clone());
+        let mut journal = FileJournal::open_or_create(&journal_path).unwrap();
+        let opts = engine::ExtractOptions {
+            mode: OperationMode::SpaceSaver,
+            policy: SafetyPolicy::default(),
+            enable_dedup: false,
+            group_commit_bytes: 1024 * 1024,
+            lag_window_entries: 1,
+            parallel_decode_batch: 4,
+            emit_stage_events: true,
+        };
+        let sum = engine::extract_zip_with_options(
+            &mut storage,
+            &mut output,
+            &mut journal,
+            &opts,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(sum.extracted_count, 2);
+        assert_eq!(sum.bytes_extracted, (large_len + small_data.len()) as u64);
+        assert_eq!(storage.len().unwrap(), 0);
+    }
+
+    let extracted_large = std::fs::read(out_dir.join("large_stream.bin")).unwrap();
+    assert_eq!(extracted_large.len(), large_len);
+    assert_eq!(compute_crc32(&extracted_large), expected_large_crc);
+    assert_eq!(compute_sha256(&extracted_large), expected_large_sha);
+    assert_eq!(
+        std::fs::read(out_dir.join("small.txt")).unwrap(),
+        small_data
+    );
+
+    // 4. Stored (level 0) streaming compress + Safe streaming extract
+    let stored_archive = tmp.path().join("stream_stored.zip");
+    let stored_journal = tmp.path().join("stream_stored.journal");
+    let out_stored = tmp.path().join("out_stored");
+    std::fs::create_dir_all(&out_stored).unwrap();
+    {
+        let mut storage = FileStorage::create(&stored_archive).unwrap();
+        let mut sources = FileSourceManager::new(out_dir.clone());
+        let mut journal = FileJournal::open_or_create(&stored_journal).unwrap();
+        let sum = compress_zip(
+            &mut storage,
+            &mut sources,
+            &mut journal,
+            OperationMode::Safe,
+            DeletePolicy::PermanentDelete,
+            0,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(sum.packed_count, 2);
+    }
+    {
+        let mut storage = FileStorage::open(&stored_archive).unwrap();
+        let mut output = DirOutput::new(out_stored.clone());
+        let mut journal = FileJournal::open_or_create(&stored_journal).unwrap();
+        let sum = extract_zip(
+            &mut storage,
+            &mut output,
+            &mut journal,
+            OperationMode::Safe,
+            &SafetyPolicy::default(),
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(sum.extracted_count, 2);
+    }
+    let extracted_stored = std::fs::read(out_stored.join("large_stream.bin")).unwrap();
+    assert_eq!(compute_crc32(&extracted_stored), expected_large_crc);
+    assert_eq!(compute_sha256(&extracted_stored), expected_large_sha);
+}
