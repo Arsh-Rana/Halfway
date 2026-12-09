@@ -1,7 +1,7 @@
 :root {
   /* Typography */
   --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace;
+  --font-mono: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
 
   --text-xs: 12px;
   --text-sm: 13px;

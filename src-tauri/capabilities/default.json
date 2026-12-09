@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default Halfway capabilities for desktop and Android",
+  "windows": ["main"],
+  "platforms": ["windows", "linux", "macOS", "android"],
+  "permissions": [
+    "core:default",
+    "dialog:default"
+  ]
+}

@@ -1779,6 +1779,7 @@ mod commands {
 pub fn run() {
     let ctrl = global_job_control().clone();
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if let Ok(mut slot) = app_handle_slot().lock() {
                 *slot = Some(app.handle().clone());
