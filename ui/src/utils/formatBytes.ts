@@ -23,13 +23,14 @@ export function formatBytes(raw: number | string | bigint | null | undefined): s
   }
 
   let unitIdx = 0;
-  let scaled = val * 10n;
-  while (scaled >= 10240n && unitIdx < UNITS.length - 1) {
-    scaled /= 1024n;
+  let divisor = 1n;
+  while (val >= divisor * 1024n && unitIdx < UNITS.length - 1) {
+    divisor *= 1024n;
     unitIdx++;
   }
-  const whole = scaled / 10n;
-  const tenths = scaled % 10n;
+  const tenthsTotal = (val * 10n + divisor / 2n) / divisor;
+  const whole = tenthsTotal / 10n;
+  const tenths = tenthsTotal % 10n;
   if (unitIdx === 0 || tenths === 0n) {
     return `${whole.toString()} ${UNITS[unitIdx]}`;
   }

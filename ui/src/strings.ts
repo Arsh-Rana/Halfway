@@ -81,11 +81,11 @@ export const STRINGS = {
     browse: "Browse",
     useRecycleBin: "Send originals to Trash instead of deleting",
     dedupFiles: "Skip duplicate copies of the same file",
-    previewSafeOpen: "Your original compressed file stays untouched.",
-    previewSafeCompress: "Your original files stay untouched.",
+    previewSafeOpen: "",
+    previewSafeCompress: "",
     previewExtra: (freed: string) =>
       `This will free about ${freed}. Your original files stay safe until everything is checked.`,
-    previewMove: "Originals are removed only after every file is checked.",
+    previewMove: "Deletes original after all files are checked.",
     bigJobNotice:
       "This is a big job and may take a few hours. You can close the screen or keep using your device. We will tell you when it is done.",
     fat32Title: "Drive limit notice",
@@ -97,8 +97,8 @@ export const STRINGS = {
 
   modes: {
     Safe: "Safe",
-    SpaceSaver: "Save extra space",
-    MoveOnFinish: "Remove originals after",
+    SpaceSaver: "Low space",
+    MoveOnFinish: "Delete original",
   },
 
   progress: {

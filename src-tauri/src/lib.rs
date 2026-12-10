@@ -1170,7 +1170,9 @@ mod commands {
         let mut journal = FileJournal::open_or_create(&journal_path).map_err(|e| e.to_string())?;
         let report = describe_recovery_state(&journal).map_err(|e| e.to_string())?;
 
-        let mut storage_box = open_extract_storage(&archive_path, true)?;
+        #[cfg(target_os = "android")]
+        global_job_control().reset_for_start();
+        let mut storage_box = open_extract_storage(&archive_path, true, global_job_control())?;
         let kept = if report.direction == "compress" {
             finalize_partial_compress(storage_box.as_mut(), &mut journal)
                 .map_err(|e| e.to_string())?
@@ -1226,6 +1228,7 @@ mod commands {
     fn open_extract_storage(
         archive_path: &str,
         writable: bool,
+        job_ctrl: &Arc<JobControl>,
     ) -> Result<Box<dyn Storage>, String> {
         #[cfg(target_os = "android")]
         {
@@ -1242,11 +1245,12 @@ mod commands {
             .map_err(|e| e.to_string())?;
             return Ok(Box::new(android_saf::GuardedStorage::new(
                 s,
-                global_job_control().clone(),
+                job_ctrl.clone(),
             )));
         }
         #[cfg(not(target_os = "android"))]
         {
+            let _ = job_ctrl;
             let s = if writable {
                 FileStorage::open(std::path::Path::new(archive_path))
             } else {
@@ -1257,7 +1261,11 @@ mod commands {
         }
     }
 
-    fn open_extract_output(dest_dir: &str, archive_path: &str) -> Result<Box<dyn Output>, String> {
+    fn open_extract_output(
+        dest_dir: &str,
+        archive_path: &str,
+        job_ctrl: &Arc<JobControl>,
+    ) -> Result<Box<dyn Output>, String> {
         #[cfg(target_os = "android")]
         {
             if dest_dir.starts_with("content://") {
@@ -1265,18 +1273,19 @@ mod commands {
                     android_saf::open_saf_output_from_uri(dest_dir).map_err(|e| e.to_string())?;
                 return Ok(Box::new(android_saf::GuardedOutput::new(
                     o,
-                    global_job_control().clone(),
+                    job_ctrl.clone(),
                 )));
             }
             let _ = archive_path;
             let o = DirOutput::new(PathBuf::from(dest_dir));
             return Ok(Box::new(android_saf::GuardedOutput::new(
                 o,
-                global_job_control().clone(),
+                job_ctrl.clone(),
             )));
         }
         #[cfg(not(target_os = "android"))]
         {
+            let _ = job_ctrl;
             let o = DirOutput::with_motw_source(
                 PathBuf::from(dest_dir),
                 std::path::Path::new(archive_path),
@@ -1362,7 +1371,7 @@ mod commands {
         save_active_job_pointer(app, &ptr);
 
         let writable_source = effective_mode != OperationMode::Safe;
-        let mut storage = match open_extract_storage(&archive_path, writable_source) {
+        let mut storage = match open_extract_storage(&archive_path, writable_source, &job_ctrl) {
             Ok(s) => s,
             Err(err) => {
                 ptr.paused = true;
@@ -1376,7 +1385,7 @@ mod commands {
             }
         };
 
-        let mut output = match open_extract_output(&dest_dir, &archive_path) {
+        let mut output = match open_extract_output(&dest_dir, &archive_path, &job_ctrl) {
             Ok(o) => o,
             Err(err) => {
                 ptr.paused = true;

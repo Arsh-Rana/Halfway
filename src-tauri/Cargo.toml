@@ -1,6 +1,6 @@
 [package]
 name = "fold-tauri"
-version = "0.7.1"
+version = "0.7.2"
 description = "Halfway - Pack and unpack archives without doubling disk usage"
 edition = "2021"
 license = "MIT OR Apache-2.0"
@@ -10,6 +10,18 @@ lto = "thin"
 codegen-units = 1
 strip = true
 opt-level = "z"
+
+[profile.release.package.fold-engine]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.crc32fast]
+opt-level = 3
+
+[profile.release.package.zstd]
+opt-level = 3
 
 [lib]
 name = "fold_tauri_lib"

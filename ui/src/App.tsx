@@ -783,14 +783,6 @@ export default function App() {
 
   const dryRun = store.overview?.dry_run ?? null;
   const compressDryRun = store.compressDryRun;
-  const destructiveSentence =
-    store.direction === "extract"
-      ? store.mode === "SpaceSaver"
-        ? "The archive will be shortened as files are verified. This cannot be undone."
-        : "The archive will be deleted once all extracted files are verified. This cannot be undone."
-      : store.mode === "SpaceSaver"
-        ? "Each source file will be deleted after read-back verification inside the archive. This cannot be undone."
-        : "Source files will be deleted after the finished archive is verified. This cannot be undone.";
 
   const pct =
     store.progress && store.progress.total > 0
@@ -847,6 +839,11 @@ export default function App() {
           <h1>{SCREEN_TITLES[store.screen]}</h1>
           {store.screen === "preflight" && store.overview && (
             <Badge tone="accent">{store.overview.format}</Badge>
+          )}
+          {store.screen === "preflight" && store.droppedItems.length === 1 && (
+            <span className="topbar__filename" title={store.droppedItems[0].name}>
+              {store.droppedItems[0].name}
+            </span>
           )}
         </div>
         <div className="row">
@@ -1112,7 +1109,7 @@ export default function App() {
 
         {store.screen === "preflight" && (
           <>
-            {store.droppedItems.length > 0 && (
+            {store.droppedItems.length > 1 && (
               <Card
                 title={`Selected (${store.droppedItems.length})`}
                 compact
@@ -1149,11 +1146,6 @@ export default function App() {
             )}
 
             <Card title="Storage check" compact>
-              {(dryRun?.preflight_summary || compressDryRun?.summary) && (
-                <p className="body-sm">
-                  {dryRun ? dryRun.preflight_summary : compressDryRun?.summary}
-                </p>
-              )}
               <div className="dry-run-grid">
                 <div className="dry-run-cell">
                   <span className="field__label">Files</span>
@@ -1162,33 +1154,21 @@ export default function App() {
                   </Mono>
                 </div>
                 <div className="dry-run-cell">
-                  <span className="field__label">
-                    {store.direction === "extract" ? "Archive / Extracted" : "Source size"}
-                  </span>
+                  <span className="field__label">Size</span>
                   <Mono>
-                    {dryRun
-                      ? `${formatBytes(dryRun.archive_bytes)} / ${formatBytes(dryRun.total_uncompressed)}`
-                      : formatBytes(compressDryRun?.total_source_bytes ?? 0)}
+                    {formatBytes(
+                      dryRun ? dryRun.archive_bytes : compressDryRun?.total_source_bytes ?? 0
+                    )}
                   </Mono>
                 </div>
                 <div className="dry-run-cell">
-                  <span className="field__label">
-                    {store.direction === "extract" ? "Free space needed" : "Peak space"}
-                  </span>
+                  <span className="field__label">Space needed</span>
                   <Mono>
-                    {dryRun
-                      ? `${formatBytes(dryRun.needs_extra_free_bytes)} extra (${formatBytes(dryRun.space_needed_space_saver)} min)`
-                      : formatBytes(compressDryRun?.peak_bytes_space_saver ?? 0)}
-                  </Mono>
-                </div>
-                <div className="dry-run-cell">
-                  <span className="field__label">
-                    {store.direction === "extract" ? "Space saved" : "Halfway vs normal"}
-                  </span>
-                  <Mono>
-                    {dryRun
-                      ? `${formatBytes(dryRun.saves_bytes_vs_normal)} (${formatBytes(dryRun.peak_bytes_space_saver)} vs ${formatBytes(dryRun.peak_bytes_normal)})`
-                      : `${formatBytes(compressDryRun?.peak_bytes_space_saver ?? 0)} vs ${formatBytes(compressDryRun?.peak_bytes_normal ?? 0)}`}
+                    {formatBytes(
+                      dryRun
+                        ? dryRun.needs_extra_free_bytes
+                        : compressDryRun?.peak_bytes_space_saver ?? 0
+                    )}
                   </Mono>
                 </div>
               </div>
@@ -1260,61 +1240,30 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="options-row">
-                {store.direction === "compress" ? (
-                  <label className="checkbox">
-                    <input
-                      type="checkbox"
-                      checked={store.useRecycleBin}
-                      onChange={(e) => store.setUseRecycleBin(e.target.checked)}
-                    />
-                    <span>Use Recycle Bin</span>
-                  </label>
-                ) : (
-                  <label className="checkbox">
-                    <input
-                      type="checkbox"
-                      checked={store.enableDedup}
-                      onChange={(e) => store.setEnableDedup(e.target.checked)}
-                    />
-                    <span>Deduplicate identical files</span>
-                  </label>
-                )}
-              </div>
-
-              {store.mode !== "Safe" && (
-                <div className="destructive-summary">
-                  <p className="destructive-summary__sentence">{destructiveSentence}</p>
-                  <ul className="destructive-summary__list">
-                    <li>
-                      <span className="destructive-summary__key">Files</span>
-                      <Mono>
-                        {dryRun
-                          ? dryRun.file_count.toLocaleString()
-                          : String(entries.length || compressDryRun?.file_count || 0)}
-                      </Mono>
-                    </li>
-                    <li>
-                      <span className="destructive-summary__key">Size</span>
-                      <Mono>
-                        {dryRun
-                          ? `${formatBytes(dryRun.archive_bytes)} / ${formatBytes(dryRun.total_uncompressed)}`
-                          : formatBytes(compressDryRun?.total_source_bytes ?? 0)}
-                      </Mono>
-                    </li>
-                    <li>
-                      <span className="destructive-summary__key">Peak</span>
-                      <Mono>
-                        {dryRun
-                          ? store.mode === "SpaceSaver"
-                            ? `${formatBytes(dryRun.peak_bytes_space_saver)} vs ${formatBytes(dryRun.peak_bytes_normal)}`
-                            : formatBytes(dryRun.peak_bytes_normal)
-                          : formatBytes(compressDryRun?.peak_bytes_space_saver ?? 0)}
-                      </Mono>
-                    </li>
-                  </ul>
+              <details className="advanced-section">
+                <summary className="advanced-section__summary">Advanced</summary>
+                <div className="advanced-section__body">
+                  {store.direction === "compress" ? (
+                    <label className="checkbox">
+                      <input
+                        type="checkbox"
+                        checked={store.useRecycleBin}
+                        onChange={(e) => store.setUseRecycleBin(e.target.checked)}
+                      />
+                      <span>Use Recycle Bin</span>
+                    </label>
+                  ) : (
+                    <label className="checkbox">
+                      <input
+                        type="checkbox"
+                        checked={store.enableDedup}
+                        onChange={(e) => store.setEnableDedup(e.target.checked)}
+                      />
+                      <span>Deduplicate identical files</span>
+                    </label>
+                  )}
                 </div>
-              )}
+              </details>
             </Card>
           </>
         )}
@@ -1543,7 +1492,7 @@ export default function App() {
               compact
               headerRight={
                 <Badge tone={store.updateInfo?.update_available ? "accent" : "neutral"}>
-                  {`v${store.updateInfo?.current_version ?? "0.7.1"}`}
+                  {`v${store.updateInfo?.current_version ?? "0.7.2"}`}
                 </Badge>
               }
             >

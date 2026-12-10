@@ -102,7 +102,7 @@ export function ModeSegmentedControl({
       <div
         role="radiogroup"
         aria-label="Operation mode"
-        aria-describedby={descId}
+        aria-describedby={effectiveValue !== "Safe" ? descId : undefined}
         className="fold-segmented__track"
       >
         <span
@@ -139,9 +139,11 @@ export function ModeSegmentedControl({
         })}
       </div>
 
-      <p id={descId} className="fold-segmented__desc" aria-live="polite">
-        {direction === "extract" ? activeOption.extractDesc : activeOption.compressDesc}
-      </p>
+      {effectiveValue !== "Safe" && (
+        <p id={descId} className="fold-segmented__desc" aria-live="polite">
+          {direction === "extract" ? activeOption.extractDesc : activeOption.compressDesc}
+        </p>
+      )}
 
       {spaceSaverUnsupported && spaceSaverProbe && (
         <p className="fold-segmented__probe-reason fold-mono">
