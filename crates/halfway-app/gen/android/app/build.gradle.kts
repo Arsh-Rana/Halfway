@@ -37,13 +37,13 @@ val computedVersionCode = run {
 }
 
 android {
-    compileSdk = 37
+    compileSdk = 36
     namespace = "app.fold.archiver"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "app.fold.archiver"
+        applicationId = "app.halfway.extractor"
         minSdk = 26
-        targetSdk = 37
+        targetSdk = 36
         versionCode = (project.findProperty("versionCode")?.toString()?.toIntOrNull())
             ?: computedVersionCode
         versionName = cargoVersion
