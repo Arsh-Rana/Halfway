@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Default Halfway capabilities for desktop and Android","local":true,"windows":["main"],"permissions":["core:default","dialog:default"],"platforms":["windows","linux","macOS","android"]}}

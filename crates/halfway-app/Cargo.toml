@@ -1,7 +1,7 @@
 [package]
-name = "fold-tauri"
-version = "0.7.2"
-description = "Halfway - Pack and unpack archives without doubling disk usage"
+name = "halfway-app"
+version = "0.8.0"
+description = "Halfway — Extract in place. Meet your archive halfway."
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
@@ -11,16 +11,16 @@ codegen-units = 1
 strip = true
 opt-level = "z"
 
-[profile.release.package.fold-engine]
+[profile.release.package.halfway-formats]
+opt-level = 3
+
+[profile.release.package.halfway-core]
 opt-level = 3
 
 [profile.release.package.flate2]
 opt-level = 3
 
 [profile.release.package.crc32fast]
-opt-level = 3
-
-[profile.release.package.zstd]
 opt-level = 3
 
 [lib]
@@ -35,8 +35,8 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-storage = { package = "fold-storage", path = "../crates/storage" }
-engine = { package = "fold-engine", path = "../crates/engine" }
+halfway-core = { path = "../halfway-core" }
+halfway-platform = { path = "../halfway-platform" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"

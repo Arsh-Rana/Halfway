@@ -5,7 +5,7 @@ members = [
     "crates/halfway-core",
     "crates/halfway-cli",
 ]
-exclude = ["src-tauri"]
+exclude = ["crates/halfway-app"]
 resolver = "2"
 
 [workspace.package]
