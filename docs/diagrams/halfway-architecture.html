@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Halfway · Architecture</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #f7f8fa;
+      --color-ink:     #11161d;
+      --color-muted:   #4b5563;
+      --color-soft:    #525d6d;
+      --color-accent:  #0b6b56;
+      --color-link:    #1d4ed8;
+      --font-sans:     'Geist', system-ui, -apple-system, sans-serif;
+      --font-serif:    'Instrument Serif', Georgia, serif;
+      --font-mono:     'Geist Mono', ui-monospace, SFMono-Regular, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+
+    .frame { max-width: 1200px; width: 100%; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 1.5rem;
+    }
+
+    svg { width: 100%; min-width: 960px; display: block; }
+
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Architecture · Halfway In-Place Extractor</p>
+    <h1>Zero-doubling extraction workspace</h1>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 960 520" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="halfway-arch-title halfway-arch-desc">
+        <title id="halfway-arch-title">Halfway workspace architecture</title>
+        <desc id="halfway-arch-desc">Architecture diagram showing the Svelte 5 UI, Tauri 2 shell, and CLI calling the read-only halfway-core engine, which coordinates format readers, platform truncate and fsync shims, and crash-safe disk journals.</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4b5563"/>
+          </marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#0b6b56"/>
+          </marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#1d4ed8"/>
+          </marker>
+        </defs>
+
+        <!-- Background -->
+        <rect width="100%" height="100%" fill="#f7f8fa"/>
+
+        <!-- Zones (painted before arrows and nodes) -->
+        <rect x="24" y="64" width="388" height="312" rx="8"
+              fill="rgba(17,22,29,0.02)" stroke="rgba(17,22,29,0.10)" stroke-width="0.8"/>
+        <rect x="40" y="68" width="96" height="12" rx="2" fill="#f7f8fa"/>
+        <text x="88" y="77" fill="#525d6d" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.14em">PRESENTATION</text>
+
+        <rect x="444" y="64" width="492" height="372" rx="8"
+              fill="rgba(17,22,29,0.02)" stroke="rgba(17,22,29,0.10)" stroke-width="0.8"/>
+        <rect x="460" y="68" width="124" height="12" rx="2" fill="#f7f8fa"/>
+        <text x="522" y="77" fill="#525d6d" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.14em">CORE + STORAGE</text>
+
+        <!-- Arrows (drawn before arrow labels and nodes) -->
+        <!-- 1. UI -> Tauri 2 Shell (IPC commands) -->
+        <line x1="184" y1="168" x2="244" y2="168" stroke="#1d4ed8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+
+        <!-- 2. Tauri 2 Shell -> Core Engine (left edge y=224, distinct from CLI y=256) -->
+        <path d="M 396,176 H 424 Q 432,176 432,184 V 216 Q 432,224 440,224 H 480"
+              fill="none" stroke="#0b6b56" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+
+        <!-- 3. ProgressSink async events: Core Engine top (x=524) -> Tauri Shell right edge (y=152) -->
+        <path d="M 524,204 V 160 Q 524,152 516,152 H 396"
+              fill="none" stroke="#4b5563" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+
+        <!-- 4. CLI -> Core Engine (left edge y=256) -->
+        <path d="M 184,312 H 424 Q 432,312 432,304 V 264 Q 432,256 440,256 H 480"
+              fill="none" stroke="#4b5563" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+        <!-- 5. Core Engine top (x=592) -> Formats left (y=136) -->
+        <path d="M 592,204 V 144 Q 592,136 600,136 H 724"
+              fill="none" stroke="#4b5563" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+        <!-- 6. Core Engine right -> Platform Shims left (y=240) -->
+        <line x1="652" y1="240" x2="724" y2="240" stroke="#0b6b56" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+
+        <!-- 7. Core Engine bottom -> Journal top (x=564) -->
+        <line x1="564" y1="276" x2="564" y2="344" stroke="#0b6b56" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+
+        <!-- 8. Platform Shims bottom -> Disk Storage top (x=816) -->
+        <line x1="816" y1="276" x2="816" y2="344" stroke="#4b5563" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+        <!-- 9. Journal right -> Disk Storage left (y=376) -->
+        <line x1="652" y1="376" x2="724" y2="376" stroke="#4b5563" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+
+        <!-- Arrow labels (opaque masks, >=6px clear from stroke, clear of nodes) -->
+        <rect x="196" y="148" width="36" height="12" rx="2" fill="#f7f8fa"/>
+        <text x="214" y="157" fill="#1d4ed8" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">IPC</text>
+
+        <rect x="444" y="132" width="60" height="12" rx="2" fill="#f7f8fa"/>
+        <text x="474" y="141" fill="#525d6d" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">EVENTS</text>
+
+        <rect x="336" y="292" width="44" height="12" rx="2" fill="#f7f8fa"/>
+        <text x="358" y="301" fill="#525d6d" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RUN</text>
+
+        <rect x="628" y="116" width="56" height="12" rx="2" fill="#f7f8fa"/>
+        <text x="656" y="125" fill="#525d6d" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">DECODE</text>
+
+        <rect x="660" y="220" width="56" height="12" rx="2" fill="#f7f8fa"/>
+        <text x="688" y="229" fill="#0b6b56" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">FS OPS</text>
+
+        <rect x="572" y="304" width="56" height="12" rx="2" fill="#f7f8fa"/>
+        <text x="600" y="313" fill="#0b6b56" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">APPEND</text>
+
+        <rect x="824" y="304" width="68" height="12" rx="2" fill="#f7f8fa"/>
+        <text x="858" y="313" fill="#525d6d" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">TRUNCATE</text>
+
+        <rect x="664" y="356" width="48" height="12" rx="2" fill="#f7f8fa"/>
+        <text x="688" y="365" fill="#525d6d" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">INDEX</text>
+
+        <!-- Nodes -->
+        <!-- 1. Svelte 5 UI -->
+        <rect x="40" y="136" width="144" height="64" rx="6" fill="#f7f8fa"/>
+        <rect x="40" y="136" width="144" height="64" rx="6" fill="#ffffff" stroke="#11161d" stroke-width="1"/>
+        <rect x="48" y="144" width="28" height="12" rx="2" fill="transparent" stroke="rgba(17,22,29,0.40)" stroke-width="0.8"/>
+        <text x="62" y="153" fill="#11161d" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">UI</text>
+        <text x="112" y="172" fill="#11161d" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Svelte 5 UI</text>
+        <text x="112" y="188" fill="#4b5563" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">ui/ · DiskLedger</text>
+
+        <!-- 2. Tauri 2 Shell -->
+        <rect x="244" y="136" width="152" height="64" rx="6" fill="#f7f8fa"/>
+        <rect x="244" y="136" width="152" height="64" rx="6" fill="rgba(17,22,29,0.03)" stroke="rgba(17,22,29,0.35)" stroke-width="1"/>
+        <rect x="252" y="144" width="32" height="12" rx="2" fill="transparent" stroke="rgba(17,22,29,0.30)" stroke-width="0.8"/>
+        <text x="268" y="153" fill="#525d6d" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">APP</text>
+        <text x="320" y="172" fill="#11161d" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">halfway-app</text>
+        <text x="320" y="188" fill="#4b5563" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Tauri 2 · Android SAF</text>
+
+        <!-- 3. CLI -->
+        <rect x="40" y="280" width="144" height="64" rx="6" fill="#f7f8fa"/>
+        <rect x="40" y="280" width="144" height="64" rx="6" fill="#ffffff" stroke="#11161d" stroke-width="1"/>
+        <rect x="48" y="288" width="32" height="12" rx="2" fill="transparent" stroke="rgba(17,22,29,0.40)" stroke-width="0.8"/>
+        <text x="64" y="297" fill="#11161d" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CLI</text>
+        <text x="112" y="316" fill="#11161d" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">halfway-cli</text>
+        <text x="112" y="332" fill="#4b5563" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">halfway · hw</text>
+
+        <!-- 4. Core Engine (Focal #1) -->
+        <rect x="480" y="204" width="172" height="72" rx="6" fill="#f7f8fa"/>
+        <rect x="480" y="204" width="172" height="72" rx="6" fill="rgba(11,107,86,0.08)" stroke="#0b6b56" stroke-width="1"/>
+        <rect x="488" y="212" width="36" height="12" rx="2" fill="transparent" stroke="rgba(11,107,86,0.50)" stroke-width="0.8"/>
+        <text x="506" y="221" fill="#0b6b56" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CORE</text>
+        <text x="644" y="228" fill="rgba(11,107,86,0.12)" font-size="22" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">01</text>
+        <text x="566" y="242" fill="#11161d" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">halfway-core</text>
+        <text x="566" y="258" fill="#4b5563" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">plan · run · resume · restore</text>
+
+        <!-- 5. Format Readers -->
+        <rect x="724" y="104" width="188" height="64" rx="6" fill="#f7f8fa"/>
+        <rect x="724" y="104" width="188" height="64" rx="6" fill="#ffffff" stroke="#11161d" stroke-width="1"/>
+        <rect x="732" y="112" width="32" height="12" rx="2" fill="transparent" stroke="rgba(17,22,29,0.40)" stroke-width="0.8"/>
+        <text x="748" y="121" fill="#11161d" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">FMT</text>
+        <text x="818" y="140" fill="#11161d" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">halfway-formats</text>
+        <text x="818" y="156" fill="#4b5563" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">ReadFormat · ZipFormat</text>
+
+        <!-- 6. Platform Shims -->
+        <rect x="724" y="204" width="188" height="72" rx="6" fill="#f7f8fa"/>
+        <rect x="724" y="204" width="188" height="72" rx="6" fill="#ffffff" stroke="#11161d" stroke-width="1"/>
+        <rect x="732" y="212" width="28" height="12" rx="2" fill="transparent" stroke="rgba(17,22,29,0.40)" stroke-width="0.8"/>
+        <text x="746" y="221" fill="#11161d" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">OS</text>
+        <text x="818" y="242" fill="#11161d" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">halfway-platform</text>
+        <text x="818" y="258" fill="#4b5563" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Fs · truncate · fsync</text>
+
+        <!-- 7. Journal + Tail (Focal #2) -->
+        <rect x="480" y="344" width="172" height="64" rx="6" fill="#f7f8fa"/>
+        <rect x="480" y="344" width="172" height="64" rx="6" fill="rgba(11,107,86,0.08)" stroke="#0b6b56" stroke-width="1"/>
+        <rect x="488" y="352" width="32" height="12" rx="2" fill="transparent" stroke="rgba(11,107,86,0.50)" stroke-width="0.8"/>
+        <text x="504" y="361" fill="#0b6b56" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">LOG</text>
+        <text x="644" y="368" fill="rgba(11,107,86,0.12)" font-size="22" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">02</text>
+        <text x="566" y="380" fill="#11161d" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Crash Journal</text>
+        <text x="566" y="396" fill="#4b5563" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">HWJRNL01 · .halfway.tail</text>
+
+        <!-- 8. Disk Storage -->
+        <rect x="724" y="344" width="188" height="64" rx="6" fill="#f7f8fa"/>
+        <rect x="724" y="344" width="188" height="64" rx="6" fill="rgba(17,22,29,0.05)" stroke="#4b5563" stroke-width="1"/>
+        <rect x="732" y="352" width="36" height="12" rx="2" fill="transparent" stroke="rgba(75,85,99,0.50)" stroke-width="0.8"/>
+        <text x="750" y="361" fill="#4b5563" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">DISK</text>
+        <text x="818" y="380" fill="#11161d" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Archive + Output</text>
+        <text x="818" y="396" fill="#4b5563" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">SetEndOfFile · ftruncate</text>
+
+        <!-- Legend strip at bottom -->
+        <line x1="24" y1="452" x2="936" y2="452" stroke="rgba(17,22,29,0.12)" stroke-width="0.8"/>
+        <text x="24" y="468" fill="#4b5563" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.16em">LEGEND</text>
+
+        <rect x="24" y="484" width="14" height="10" rx="2" fill="rgba(11,107,86,0.08)" stroke="#0b6b56" stroke-width="1"/>
+        <text x="44" y="492" fill="#4b5563" font-size="9" font-family="'Geist', system-ui, sans-serif">Focal engine / journal</text>
+
+        <rect x="196" y="484" width="14" height="10" rx="2" fill="#ffffff" stroke="#11161d" stroke-width="1"/>
+        <text x="216" y="492" fill="#4b5563" font-size="9" font-family="'Geist', system-ui, sans-serif">Crate / frontend</text>
+
+        <rect x="332" y="484" width="14" height="10" rx="2" fill="rgba(17,22,29,0.05)" stroke="#4b5563" stroke-width="1"/>
+        <text x="352" y="492" fill="#4b5563" font-size="9" font-family="'Geist', system-ui, sans-serif">Storage volume</text>
+
+        <line x1="464" y1="489" x2="492" y2="489" stroke="#1d4ed8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <text x="500" y="492" fill="#4b5563" font-size="9" font-family="'Geist', system-ui, sans-serif">Tauri IPC</text>
+
+        <line x1="584" y1="489" x2="612" y2="489" stroke="#0b6b56" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <text x="620" y="492" fill="#4b5563" font-size="9" font-family="'Geist', system-ui, sans-serif">Primary commit path</text>
+
+        <line x1="752" y1="489" x2="780" y2="489" stroke="#4b5563" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+        <text x="788" y="492" fill="#4b5563" font-size="9" font-family="'Geist', system-ui, sans-serif">Async event / index</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>

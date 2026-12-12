@@ -4,16 +4,9 @@ Halfway extracts archives **in place** without needing room for both the archive
 
 ## High-Level Data & Control Flow
 
-```mermaid
-flowchart LR
-    A["1. Plan"] -->|"safety + free_space + self_test"| B["2. Save Tail and Journal Header"]
-    B -->|"reverse order: last unit to first"| C["3. Decode + CRC32 to temp file"]
-    C -->|"fsync_file"| D["4. Atomic rename + fsync_dir"]
-    D -->|"append UnitDone + fsync"| E["5. Truncate archive + fsync_file"]
-    E -->|"more units"| C
-    E -->|"last unit done"| F["6. Clean up archive, journal, tail"]
-    E -.->|"interrupted / paused"| G["Resume or Restore"]
-```
+![Crash-Safe Reverse-Truncate Flow](assets/halfway-reverse-flow.svg)
+
+*(Source: [halfway-reverse-flow.html](diagrams/halfway-reverse-flow.html) · [halfway-architecture.html](diagrams/halfway-architecture.html))*
 
 ## Execution Steps
 

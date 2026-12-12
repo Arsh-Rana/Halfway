@@ -14,59 +14,9 @@ Targets Windows (`.exe` / `.msi`), Android (`.apk`), and CLI (`halfway` / `hw`),
 
 ## System Architecture
 
-```mermaid
-flowchart TB
-    subgraph Presentation["Presentation Layer"]
-        UI["Svelte 5 UI (ui/) - Live Disk Ledger"]
-        App["halfway-app (Tauri 2 Shell: plan, start, pause, resume, restore, cancel, capabilities)"]
-        CLI["halfway-cli (halfway / hw)"]
-    end
+![Halfway System Architecture](docs/assets/halfway-architecture.svg)
 
-    subgraph Core["Engine Layer (crates/halfway-core)"]
-        Engine["Engine (plan, run, resume, restore)"]
-        Planner["Planner (Reverse Simulation and Peak Need)"]
-        Safety["Safety (Traversal, Reserved Names, Overlap, Symlinks)"]
-        Executor["Executor (Reverse-Truncate Commit Loop)"]
-        Journal["Journal (HWJRNL01 + .halfway.tail)"]
-        Restore["Restore (Rebuild Central Directory + EOCD)"]
-        Sink["ProgressSink Trait (TauriSink / CliSink)"]
-    end
-
-    subgraph Formats["Format Layer (crates/halfway-formats)"]
-        ReadFmt["ReadFormat Trait (Read-Only)"]
-        Zip["ZipFormat (Stored + Deflate, u64 Checked Offsets, CRC32)"]
-    end
-
-    subgraph Platform["Platform Layer (crates/halfway-platform)"]
-        FsTrait["Fs Trait"]
-        LocalFs["LocalFs (Windows SetEndOfFile / GetDiskFreeSpaceExW, Unix ftruncate / statvfs)"]
-    end
-
-    UI <-->|"Tauri IPC Commands and Events"| App
-    App --> Engine
-    CLI --> Engine
-    App -.->|"implements"| Sink
-    CLI -.->|"implements"| Sink
-
-    Engine --> Planner
-    Engine --> Executor
-    Engine --> Restore
-    Planner --> Safety
-    Executor --> Safety
-    Executor --> Journal
-    Executor --> Sink
-    Restore --> Journal
-
-    Planner --> ReadFmt
-    Executor --> ReadFmt
-    ReadFmt --> Zip
-
-    Planner --> FsTrait
-    Executor --> FsTrait
-    Journal --> FsTrait
-    Restore --> FsTrait
-    FsTrait --> LocalFs
-```
+[Interactive HTML diagram](docs/diagrams/halfway-architecture.html)
 
 ---
 
@@ -74,35 +24,9 @@ flowchart TB
 
 ZIP stores file payloads sequentially followed by the Central Directory index at the end. Halfway saves the index out-of-band first, then extracts from the **last entry backwards**, verifying CRC32 and syncing to disk before truncating archive bytes:
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant Caller as CLI / halfway-app
-    participant Engine as halfway-core Engine
-    participant Fs as LocalFs (Fs)
-    participant Disk as Archive and Output Files
+![Crash-Safe Reverse-Truncate Flow](docs/assets/halfway-reverse-flow.svg)
 
-    Caller->>Engine: plan(archive, output_dir, mode)
-    Engine->>Fs: free_space + self_test(output_dir)
-    Engine->>Engine: Check paths, overlaps, simulate reverse peak_needed
-    Engine-->>Caller: Plan(fits, peak_needed, available, keep_free_margin)
-
-    Caller->>Engine: run(req, sink, cancel)
-    Engine->>Disk: Write .halfway.tail (saved index) and HWJRNL01 Header + fsync
-
-    loop For each unit from LAST to FIRST
-        Engine->>Disk: Decode & verify CRC32 to .halfway-tmp-<id>
-        Engine->>Fs: fsync_file(tmp) -> atomic_rename(tmp, dest) -> fsync_dir
-        Engine->>Disk: Append UnitDone + fsync(.halfway)
-        alt InPlace mode
-            Engine->>Fs: truncate(archive, unit.start_offset) + fsync_file(archive)
-        end
-        Engine-->>Caller: ProgressEvent (archive shrinking, output growing)
-    end
-
-    Engine->>Disk: Remove empty archive, .halfway-replaced/, .halfway, .halfway.tail
-    Engine-->>Caller: RunSummary (completed)
-```
+[Interactive HTML diagram](docs/diagrams/halfway-reverse-flow.html)
 
 If interrupted at any point (crash, power loss, or user **Pause**), the `.halfway` log and `.halfway.tail` index preserve exact state so either:
 - **`resume`** truncates any dangling tail left before the crash boundary and completes extraction, or
