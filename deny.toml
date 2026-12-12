@@ -26,6 +26,23 @@ license-files = [{ path = "LICENSE", hash = 0xbd0eed23 }]
 [bans]
 multiple-versions = "warn"
 wildcards = "allow"
+deny = [
+    { name = "reqwest" },
+    { name = "ureq" },
+    { name = "hyper" },
+    { name = "tokio" },
+    { name = "mio" },
+    { name = "socket2" },
+    { name = "rustls" },
+    { name = "native-tls" },
+    { name = "openssl" },
+    { name = "curl" },
+    { name = "attohttpc" },
+    { name = "isahc" },
+    { name = "surf" },
+    { name = "async-std" },
+    { name = "smol" },
+]
 
 [sources]
 unknown-registry = "deny"

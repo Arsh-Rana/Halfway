@@ -1,0 +1,16 @@
+[package]
+name = "halfway-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+halfway-platform = { path = "../halfway-platform" }
+halfway-formats = { path = "../halfway-formats" }
+crc32fast.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
